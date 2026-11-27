@@ -31,6 +31,7 @@ type Host interface {
 	UnregisterService(serviceID string) error
 	LiveServiceMembers(serviceID string) []discovery.PeerInfo
 	AllServiceMembers(serviceID string) []discovery.PeerInfo
+	IsLiveServiceMember(serviceID, peerID string) bool
 	ServiceNeighbours(serviceID string) []discovery.PeerInfo
 	AccuseServicePeer(serviceID, peerID string, ringNum uint32) error
 	RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error
@@ -113,6 +114,11 @@ func (e *Endpoint) LivePeers() []discovery.PeerInfo {
 // LiveMembers returns all live, non-evicted peers currently hosting this service (excluding self, sorted by ID).
 func (e *Endpoint) LiveMembers() []discovery.PeerInfo {
 	return e.host.LiveServiceMembers(e.serviceID)
+}
+
+// IsLiveMember reports in O(1) whether peerID is currently a live, non-evicted member hosting this service.
+func (e *Endpoint) IsLiveMember(peerID string) bool {
+	return e.host.IsLiveServiceMember(e.serviceID, peerID)
 }
 
 // LiveMemberAddrs returns the RPC addresses of all live, non-evicted peers currently hosting this service.

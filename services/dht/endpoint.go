@@ -3,6 +3,7 @@ package dht
 import (
 	"errors"
 
+	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
 	"github.com/eika123/ifrit/services"
 )
@@ -33,7 +34,7 @@ func WithStoreOptions(opts ...services.StoreOption[Item]) Option {
 
 // Open announces serviceID in Fireflies ServiceDirectory, constructs the DHT's
 // replicated store, and attaches it under "service/<serviceID>/items".
-func Open(host services.Host, serviceID string, opts ...Option) (*Service, error) {
+func Open(host services.Host, serviceID string, partitions uint64, opts ...Option) (*Service, error) {
 	var cfg config
 	for _, opt := range opts {
 		if opt != nil {
@@ -42,13 +43,13 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	}
 	return services.Open(host, serviceID,
 		func(_ services.Host, baseEp *services.Endpoint) (*Service, error) {
-			return Attach(baseEp, opts...)
+			return Attach(baseEp, partitions, opts...)
 		}, cfg.serviceOpts...)
 }
 
 // Attach constructs the DHT's replicated store and attaches it to an existing
 // *services.Endpoint under "service/<serviceID>/items".
-func Attach(ep *services.Endpoint, opts ...Option) (*Service, error) {
+func Attach(ep *services.Endpoint, partitions uint64, opts ...Option) (*Service, error) {
 	if ep == nil {
 		return nil, errors.New("dht: endpoint cannot be nil")
 	}
@@ -66,9 +67,17 @@ func Attach(ep *services.Endpoint, opts ...Option) (*Service, error) {
 	if err := services.AttachStore(ep, "items", store, cfg.storeOpts...); err != nil {
 		return nil, err
 	}
-
+	hasher, err := digestmaps.DefaultHasher[PeerAddr]()
+	if err != nil {
+		if partitions != 1 {
+			return nil, err
+		}
+	}
 	return &Service{
-		Endpoint: ep,
-		items:    store,
+		Endpoint:       ep,
+		items:          store,
+		partitions:     partitions,
+		secondaryIndex: make(map[string][]digestmaps.DigestSymbol),
+		hasher:         hasher,
 	}, nil
 }

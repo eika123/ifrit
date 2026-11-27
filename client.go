@@ -277,6 +277,12 @@ func (c *Client) AllServiceMembers(serviceID string) []PeerInfo {
 	return c.node.AllServiceMembers(serviceID)
 }
 
+// IsLiveServiceMember reports in O(1) whether peerID is currently a live, non-evicted
+// member hosting serviceID.
+func (c *Client) IsLiveServiceMember(serviceID, peerID string) bool {
+	return c.node.IsLiveServiceMember(serviceID, peerID)
+}
+
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.
 func (c *Client) ServiceNeighbours(serviceID string) []PeerInfo {
 	return c.node.ServiceNeighbours(serviceID)

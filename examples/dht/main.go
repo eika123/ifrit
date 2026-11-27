@@ -13,6 +13,7 @@ import (
 
 func main() {
 	httpPort := flag.Int("http-port", 8080, "HTTP port to expose the DHT API")
+	partitions := flag.Uint64("partitions", 1, "Number of partitions")
 	serviceID := flag.String("service-id", "dht", "Fireflies service ID for this DHT")
 	hostname := flag.String("hostname", "localhost", "Hostname for this node's certificate")
 	caAddr := flag.String("ca", "", "CA address (optional; falls back to ifrit_config.yaml)")
@@ -29,7 +30,7 @@ func main() {
 		panic(fmt.Errorf("create ifrit client: %w", err))
 	}
 
-	dhtSvc, err := dht.Open(client, *serviceID)
+	dhtSvc, err := dht.Open(client, *serviceID, *partitions)
 	if err != nil {
 		panic(fmt.Errorf("open dht service: %w", err))
 	}

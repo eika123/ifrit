@@ -61,7 +61,7 @@ func newTestNode(t *testing.T, caAddr string) (*ifrit.Client, *dht.Service, *htt
 	require.NoError(t, err)
 	t.Cleanup(c.Stop)
 
-	svc, err := dht.Open(c, "dht")
+	svc, err := dht.Open(c, "dht", 1)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 

@@ -564,6 +564,20 @@ func (sd *ServiceDirectory) AllMembers(serviceID string, peerLookup func(string)
 	return out
 }
 
+// IsLiveMember reports in O(1) whether peerID is currently a live, non-evicted
+// member hosting serviceID (including self if locally registered).
+func (sd *ServiceDirectory) IsLiveMember(serviceID, peerID string) bool {
+	sd.mu.RLock()
+	defer sd.mu.RUnlock()
+
+	members := sd.membersByService[serviceID]
+	if members == nil {
+		return false
+	}
+	_, ok := members[peerID]
+	return ok
+}
+
 // Overlay returns the locally attached RingSuperOverlay for serviceID, or nil if not attached.
 func (sd *ServiceDirectory) Overlay(serviceID string) *RingSuperOverlay {
 	sd.mu.RLock()

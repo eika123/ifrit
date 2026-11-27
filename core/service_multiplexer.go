@@ -339,6 +339,15 @@ func (n *Node) AllServiceMembers(serviceID string) []discovery.PeerInfo {
 	return n.view.ServiceDirectory().AllMembers(serviceID, n.view.Peer)
 }
 
+// IsLiveServiceMember reports in O(1) whether peerID is currently a live, non-evicted
+// member hosting serviceID.
+func (n *Node) IsLiveServiceMember(serviceID, peerID string) bool {
+	if n.view == nil || n.view.ServiceDirectory() == nil {
+		return false
+	}
+	return n.view.ServiceDirectory().IsLiveMember(serviceID, peerID)
+}
+
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.
 func (n *Node) ServiceNeighbours(serviceID string) []discovery.PeerInfo {
 	if n.view == nil || n.view.ServiceDirectory() == nil {
