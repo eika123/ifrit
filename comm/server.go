@@ -43,15 +43,23 @@ func newServer(
 		return nil, errNilConfig
 	}
 
+	// server initiated keep alives
 	keepAlive := keepalive.ServerParameters{
 		MaxConnectionIdle: time.Minute * 5,
 		Time:              time.Minute * 5,
+	}
+
+	// server accepted keep alives
+	keepAlivePolicy := keepalive.EnforcementPolicy{
+		MinTime:             30 * time.Second,
+		PermitWithoutStream: true,
 	}
 
 	creds := credentials.NewTLS(config)
 
 	serverOpts = append(serverOpts, grpc.Creds(creds))
 	serverOpts = append(serverOpts, grpc.KeepaliveParams(keepAlive))
+	serverOpts = append(serverOpts, grpc.KeepaliveEnforcementPolicy(keepAlivePolicy))
 	if len(unaryInterceptors) > 0 {
 		serverOpts = append(serverOpts, grpc.ChainUnaryInterceptor(unaryInterceptors...))
 	}
