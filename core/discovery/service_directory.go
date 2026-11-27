@@ -536,6 +536,34 @@ func (sd *ServiceDirectory) Members(serviceID string) []PeerInfo {
 	return out
 }
 
+// AllMembers returns all known peers (dead/evicted and alive, excluding self) whose
+// latest ServiceNote advertises serviceID, sorted deterministically by PeerInfo.ID.
+// peerLookup resolves peerID to its *Peer (e.g. View.Peer) to populate PeerInfo.Addr.
+func (sd *ServiceDirectory) AllMembers(serviceID string, peerLookup func(string) *Peer) []PeerInfo {
+	sd.mu.RLock()
+	defer sd.mu.RUnlock()
+
+	entries := sd.activeServices.Elements()
+	out := make([]PeerInfo, 0, len(entries))
+	for _, entry := range entries {
+		note := entry.Item
+		if note == nil || note.Id() == sd.self.Id || !note.HasService(serviceID) {
+			continue
+		}
+		var addr string
+		if peerLookup != nil {
+			if p := peerLookup(note.Id()); p != nil {
+				addr = p.Addr
+			}
+		}
+		out = append(out, PeerInfo{ID: note.Id(), Addr: addr})
+	}
+	slices.SortFunc(out, func(a, b PeerInfo) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
 // Overlay returns the locally attached RingSuperOverlay for serviceID, or nil if not attached.
 func (sd *ServiceDirectory) Overlay(serviceID string) *RingSuperOverlay {
 	sd.mu.RLock()

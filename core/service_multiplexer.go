@@ -317,12 +317,26 @@ func (n *Node) Neighbours() []string {
 	return out
 }
 
-// ServiceMembers returns all live, non-evicted peers currently hosting serviceID.
+// ServiceMembers returns all live, non-evicted peers currently hosting serviceID (excluding self).
 func (n *Node) ServiceMembers(serviceID string) []discovery.PeerInfo {
+	return n.LiveServiceMembers(serviceID)
+}
+
+// LiveServiceMembers returns all live, non-evicted peers currently hosting serviceID (excluding self).
+func (n *Node) LiveServiceMembers(serviceID string) []discovery.PeerInfo {
 	if n.view == nil || n.view.ServiceDirectory() == nil {
 		return nil
 	}
 	return n.view.ServiceDirectory().Members(serviceID)
+}
+
+// AllServiceMembers returns all known peers (dead/evicted and alive, excluding self)
+// whose latest ServiceNote advertises serviceID.
+func (n *Node) AllServiceMembers(serviceID string) []discovery.PeerInfo {
+	if n.view == nil || n.view.ServiceDirectory() == nil {
+		return nil
+	}
+	return n.view.ServiceDirectory().AllMembers(serviceID, n.view.Peer)
 }
 
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.

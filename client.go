@@ -261,9 +261,20 @@ func (c *Client) PeerAuthenticator() reconcile.PeerAuthenticator {
 	return c.node.PeerAuthenticator()
 }
 
-// ServiceMembers returns all live, non-evicted peers currently hosting serviceID.
+// ServiceMembers returns all live, non-evicted peers currently hosting serviceID (excluding self).
 func (c *Client) ServiceMembers(serviceID string) []PeerInfo {
 	return c.node.ServiceMembers(serviceID)
+}
+
+// LiveServiceMembers returns all live, non-evicted peers currently hosting serviceID (excluding self).
+func (c *Client) LiveServiceMembers(serviceID string) []PeerInfo {
+	return c.node.LiveServiceMembers(serviceID)
+}
+
+// AllServiceMembers returns all known peers (dead/evicted and alive, excluding self)
+// whose latest ServiceNote advertises serviceID.
+func (c *Client) AllServiceMembers(serviceID string) []PeerInfo {
+	return c.node.AllServiceMembers(serviceID)
 }
 
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.

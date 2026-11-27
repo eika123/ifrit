@@ -25,9 +25,12 @@ type TransportHost interface {
 // Both *ifrit.Client and *core.Node implement Host.
 type Host interface {
 	TransportHost
+	Self() discovery.PeerInfo
+	LivePeers() []discovery.PeerInfo
 	RegisterService(serviceID string, version uint64, healthCheck func() bool) (*discovery.RingSuperOverlay, error)
 	UnregisterService(serviceID string) error
-	ServiceMembers(serviceID string) []discovery.PeerInfo
+	LiveServiceMembers(serviceID string) []discovery.PeerInfo
+	AllServiceMembers(serviceID string) []discovery.PeerInfo
 	ServiceNeighbours(serviceID string) []discovery.PeerInfo
 	AccuseServicePeer(serviceID, peerID string, ringNum uint32) error
 	RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error
@@ -97,12 +100,39 @@ func (e *Endpoint) Host() Host {
 	return e.host
 }
 
-// Members returns all live, non-evicted peers currently hosting this service (sorted by ID).
-func (e *Endpoint) Members() []discovery.PeerInfo {
-	return e.host.ServiceMembers(e.serviceID)
+// Self returns the local node's identity and RPC address.
+func (e *Endpoint) Self() discovery.PeerInfo {
+	return e.host.Self()
 }
 
-// MemberAddrs returns the RPC addresses of all live, non-evicted peers hosting this service.
+// LivePeers returns all live cluster members in the base Fireflies view.
+func (e *Endpoint) LivePeers() []discovery.PeerInfo {
+	return e.host.LivePeers()
+}
+
+// LiveMembers returns all live, non-evicted peers currently hosting this service (excluding self, sorted by ID).
+func (e *Endpoint) LiveMembers() []discovery.PeerInfo {
+	return e.host.LiveServiceMembers(e.serviceID)
+}
+
+// LiveMemberAddrs returns the RPC addresses of all live, non-evicted peers currently hosting this service.
+func (e *Endpoint) LiveMemberAddrs() []string {
+	members := e.LiveMembers()
+	addrs := make([]string, 0, len(members))
+	for _, p := range members {
+		addrs = append(addrs, p.Addr)
+	}
+	return addrs
+}
+
+// Members returns all known peers (dead/evicted and alive, excluding self, sorted by ID)
+// whose latest ServiceNote advertises this service.
+func (e *Endpoint) Members() []discovery.PeerInfo {
+	return e.host.AllServiceMembers(e.serviceID)
+}
+
+// MemberAddrs returns the RPC addresses of all known peers (dead/evicted and alive)
+// whose latest ServiceNote advertises this service.
 func (e *Endpoint) MemberAddrs() []string {
 	members := e.Members()
 	addrs := make([]string, 0, len(members))
