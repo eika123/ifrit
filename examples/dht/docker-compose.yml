@@ -1,3 +1,13 @@
+x-dht-common: &dht-common
+  build:
+    context: ../..
+    dockerfile: examples/dht/Dockerfile
+  depends_on:
+    ca:
+      condition: service_healthy
+  networks:
+    - dht-net
+
 services:
   ca:
     build:
@@ -13,42 +23,56 @@ services:
       - dht-net
 
   dht-1:
-    build:
-      context: ../..
-      dockerfile: examples/dht/Dockerfile
+    <<: *dht-common
     command:
       - "dht-node"
       - "-hostname=dht-1"
       - "-ca=ca:8321"
       - "-http-port=8080"
       - "-service-id=dht"
+      - "-partitions=${PARTITIONS:-2}"
       - "-cert-path=/tmp/certs"
-    depends_on:
-      ca:
-        condition: service_healthy
     ports:
       - "8081:8080"
-    networks:
-      - dht-net
 
   dht-2:
-    build:
-      context: ../..
-      dockerfile: examples/dht/Dockerfile
+    <<: *dht-common
     command:
       - "dht-node"
       - "-hostname=dht-2"
       - "-ca=ca:8321"
       - "-http-port=8080"
       - "-service-id=dht"
+      - "-partitions=${PARTITIONS:-2}"
       - "-cert-path=/tmp/certs"
-    depends_on:
-      ca:
-        condition: service_healthy
     ports:
       - "8082:8080"
-    networks:
-      - dht-net
+
+  dht-3:
+    <<: *dht-common
+    command:
+      - "dht-node"
+      - "-hostname=dht-3"
+      - "-ca=ca:8321"
+      - "-http-port=8080"
+      - "-service-id=dht"
+      - "-partitions=${PARTITIONS:-2}"
+      - "-cert-path=/tmp/certs"
+    ports:
+      - "8083:8080"
+
+  dht-4:
+    <<: *dht-common
+    command:
+      - "dht-node"
+      - "-hostname=dht-4"
+      - "-ca=ca:8321"
+      - "-http-port=8080"
+      - "-service-id=dht"
+      - "-partitions=${PARTITIONS:-2}"
+      - "-cert-path=/tmp/certs"
+    ports:
+      - "8084:8080"
 
 networks:
   dht-net:

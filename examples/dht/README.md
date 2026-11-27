@@ -14,10 +14,19 @@ docker compose -f examples/dht/docker-compose.yml up --build
 
 This starts:
 - `ca` — Ifrit certificate authority on `ca:8321`
-- `dht-1` — DHT node exposed on `http://localhost:8081`
-- `dht-2` — DHT node exposed on `http://localhost:8082`
+- `dht-1`..`dht-4` — 4 DHT nodes (default `PARTITIONS=2`) exposed on `http://localhost:8081`..`8084`
 
-## Interact via HTTP
+## Interact via Terminal UI (`uv`)
+
+Once the containers are running, launch the interactive TUI (uses [PEP 723](https://peps.python.org/pep-0723/) inline script metadata — no virtualenv or manual install needed):
+
+```bash
+uv run examples/dht/dht_tui.py
+```
+
+The TUI lets you pick a target node (`dht-1` / `dht-2`), `PUT` plain-text values (auto base64-encoded), `GET` from one or all nodes, view decoded sibling arrays in a table, and follow/rewrite `307` partition redirects automatically.
+
+## Interact via HTTP (`curl`)
 
 `Item.Value` is a Go `[]byte`, so JSON values are base64-encoded (`"d29ybGQ="` = `"world"`, `"ZnJvbS1kaHQtMg=="` = `"from-dht-2"`).
 
