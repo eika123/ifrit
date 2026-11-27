@@ -43,7 +43,7 @@ func main() {
 	}()
 
 	fmt.Printf("Ifrit node listening on %s\n", client.Addr())
-	fmt.Printf("DHT service %q HTTP API on http://localhost:%d/%s/items\n", *serviceID, *httpPort, *serviceID)
+	fmt.Printf("DHT service %q (partition %d/%d) HTTP API on http://localhost:%d/%s/items\n", *serviceID, dhtSvc.Partition(), *partitions, *httpPort, *serviceID)
 	fmt.Printf("  PUT: curl -X PUT http://localhost:%d/%s/items -d '{\"Key\":\"hello\",\"Value\":\"d29ybGQ=\"}'\n", *httpPort, *serviceID)
 	fmt.Printf("  GET: curl 'http://localhost:%d/%s/items?q=hello'\n", *httpPort, *serviceID)
 

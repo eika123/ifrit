@@ -2,6 +2,8 @@ package dht
 
 import (
 	"errors"
+	"net"
+	"strconv"
 
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
@@ -67,17 +69,38 @@ func Attach(ep *services.Endpoint, partitions uint64, opts ...Option) (*Service,
 	if err := services.AttachStore(ep, "items", store, cfg.storeOpts...); err != nil {
 		return nil, err
 	}
+	indexStore, err := ratelessIBLT.NewKeyedReconcilableStore[string, digestmaps.DigestSymbol](hashIndexEntry)
+	if err != nil {
+		return nil, err
+	}
+	if err := services.AttachStore(ep, "index", indexStore); err != nil {
+		return nil, err
+	}
 	hasher, err := digestmaps.DefaultHasher[PeerAddr]()
 	if err != nil {
 		if partitions != 1 {
 			return nil, err
 		}
 	}
-	return &Service{
-		Endpoint:       ep,
-		items:          store,
-		partitions:     partitions,
-		secondaryIndex: make(map[string][]digestmaps.DigestSymbol),
-		hasher:         hasher,
-	}, nil
+	svc := &Service{
+		Endpoint:   ep,
+		items:      store,
+		index:      indexStore,
+		partitions: partitions,
+		hasher:     hasher,
+	}
+
+	selfPeer := ep.Self()
+	selfHost, selfPortStr, _ := net.SplitHostPort(selfPeer.Addr)
+	selfGRPCPort, _ := strconv.Atoi(selfPortStr)
+	svc.self.addr = PeerAddr{
+		peerID:    selfPeer.ID,
+		hostname:  selfHost,
+		grpcPort:  selfGRPCPort,
+		serviceID: ep.ID(),
+	}
+	if hasher != nil {
+		svc.self.partition = svc.choosePeerPartition(svc.self.addr)
+	}
+	return svc, nil
 }

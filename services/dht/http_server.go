@@ -42,13 +42,25 @@ func (service *Service) populatePartitionToPeerMap() error {
 }
 
 func (service *Service) ServeDHT(httpPort int) error {
-	hostname := "0.0.0.0"
-	httpAddr := fmt.Sprintf("%s:%d", hostname, httpPort)
-	service.self.addr = PeerAddr{hostname: hostname, httpPort: httpPort}
-	service.self.partition = service.choosePeerPartition(service.self.addr)
+	service.mu.Lock()
+	service.self.addr.httpPort = httpPort
+	service.mu.Unlock()
+
+	httpAddr := fmt.Sprintf("0.0.0.0:%d", httpPort)
 	listener, err := net.Listen("tcp", httpAddr)
 	if err != nil {
 		return fmt.Errorf("listen HTTP on %d: %w", httpPort, err)
+	}
+	return http.Serve(listener, service.router())
+}
+
+// ServeListener serves the DHT HTTP API on an already-bound listener, recording
+// the listener's TCP port as this node's HTTP port for partition redirects.
+func (service *Service) ServeListener(listener net.Listener) error {
+	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
+		service.mu.Lock()
+		service.self.addr.httpPort = tcpAddr.Port
+		service.mu.Unlock()
 	}
 	return http.Serve(listener, service.router())
 }
@@ -84,8 +96,8 @@ func (service *Service) router() http.Handler {
 				http.Error(w, "missing query parameter q", http.StatusBadRequest)
 				return
 			}
-			if digests := service.secondaryIndexDigests(key); len(digests) > 0 {
-				if service.redirectIfRemote(w, r, digests[0]) {
+			if entries, found := service.index.GetByKey(key); found {
+				if service.redirectIfRemote(w, r, entries[0].Value) {
 					return
 				}
 			}
@@ -112,7 +124,7 @@ func (service *Service) router() http.Handler {
 			}
 
 			itemHash := service.items.Digest(item)
-			service.addHashToSecondaryIndex(item.Key, itemHash)
+			service.index.Insert(IndexEntry{Key: item.Key, Value: itemHash})
 
 			if service.redirectIfRemote(w, r, itemHash) {
 				return

@@ -22,6 +22,9 @@ var (
 // type Item[K comparable, T any] = digestmaps.Item[K, T]
 type Item = digestmaps.Item[string, []byte]
 
+// IndexEntry maps a key to an item's digest in the cluster-wide replicated index store.
+type IndexEntry = digestmaps.Item[string, digestmaps.DigestSymbol]
+
 type PeerAddr struct {
 	peerID    string
 	hostname  string
@@ -32,7 +35,15 @@ type PeerAddr struct {
 
 // enables easy use of the digestmaps.DefaultHasher --> digestmaps.Digestsymbol
 func (p PeerAddr) ID() string {
+	if p.peerID != "" {
+		return fmt.Sprintf("%s--%s", p.peerID, p.serviceID)
+	}
 	return fmt.Sprintf("%s:%d--%s", p.hostname, p.httpPort, p.serviceID)
+}
+
+// Partition returns this node's assigned partition index in [0, partitions).
+func (service *Service) Partition() uint64 {
+	return service.self.partition
 }
 
 func (service *Service) hashPeerInfo(peerInfo PeerAddr) digestmaps.DigestSymbol {
@@ -50,6 +61,18 @@ func hashItem(item Item) digestmaps.DigestSymbol {
 	return digestmaps.DigestSymbol(binary.BigEndian.Uint64(sum[:8]))
 }
 
+func hashIndexEntry(entry IndexEntry) digestmaps.DigestSymbol {
+	h := sha256.New()
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], uint64(len(entry.Key)))
+	_, _ = h.Write(buf[:])
+	_, _ = h.Write([]byte(entry.Key))
+	binary.BigEndian.PutUint64(buf[:], uint64(entry.Value))
+	_, _ = h.Write(buf[:])
+	sum := h.Sum(nil)
+	return digestmaps.DigestSymbol(binary.BigEndian.Uint64(sum[:8]))
+}
+
 type selfInfo struct {
 	partition uint64
 	addr      PeerAddr
@@ -59,9 +82,9 @@ type selfInfo struct {
 // owning its replicated store(s) directly.
 type Service struct {
 	*services.Endpoint
-	partitions     uint64
-	items          *ratelessIBLT.KeyedReconcilableStore[string, []byte]
-	secondaryIndex map[string][]digestmaps.DigestSymbol
+	partitions uint64
+	items      *ratelessIBLT.KeyedReconcilableStore[string, []byte]
+	index      *ratelessIBLT.KeyedReconcilableStore[string, digestmaps.DigestSymbol]
 
 	// table of partition number --> peer
 	partitionToMembers map[uint64][]PeerAddr
@@ -79,13 +102,6 @@ func (service *Service) choosePartition(digest digestmaps.DigestSymbol) uint64 {
 		return 0
 	}
 	return uint64(digest) % service.partitions
-}
-
-// returns a clone of the secondary index digests
-func (service *Service) secondaryIndexDigests(key string) []digestmaps.DigestSymbol {
-	service.mu.RLock()
-	defer service.mu.RUnlock()
-	return slices.Clone(service.secondaryIndex[key])
 }
 
 func (service *Service) localPartitionMapLen(prt uint64) uint64 {
@@ -145,6 +161,9 @@ func (service *Service) findPartitionMember(prt uint64) (PeerAddr, error) {
 }
 
 func (service *Service) choosePeerPartition(addr PeerAddr) uint64 {
+	if service.partitions <= 1 {
+		return 0
+	}
 	return uint64(service.hashPeerInfo(addr)) % service.partitions
 }
 
@@ -162,18 +181,4 @@ func (service *Service) addPeerToPartionIndex(addr PeerAddr) {
 		return
 	}
 	service.partitionToMembers[p] = append(service.partitionToMembers[p], addr)
-}
-
-func (service *Service) addHashToSecondaryIndex(key string, digest digestmaps.DigestSymbol) bool {
-	service.mu.Lock()
-	defer service.mu.Unlock()
-
-	if service.secondaryIndex == nil {
-		service.secondaryIndex = make(map[string][]digestmaps.DigestSymbol)
-	}
-	if slices.Contains(service.secondaryIndex[key], digest) {
-		return false
-	}
-	service.secondaryIndex[key] = append(service.secondaryIndex[key], digest)
-	return true
 }
