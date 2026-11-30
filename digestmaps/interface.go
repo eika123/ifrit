@@ -202,6 +202,12 @@ type VersionVectorImmutable[K comparable, T any, S Symbol[S]] interface {
 	// Returns the unmodified instance and false if an existing entry has an equal or newer version.
 	AddItem(item VersionedItem[T]) (VersionVectorImmutable[K, T, S], bool)
 
+	// AddItemBumpVersion inserts or updates item, automatically bumping its version to
+	// max(item.Version, curr.Version+1) when the key already exists.
+	// If the key exists with curr.Version >= item.Version and equal != nil && equal(curr.Item, item.Item),
+	// it is a no-op and returns (unmodified instance, false).
+	AddItemBumpVersion(item VersionedItem[T], equal func(a, b T) bool) (VersionVectorImmutable[K, T, S], bool)
+
 	// Remove evicts an item by key, subtracting its digest from the fingerprint.
 	// Returns a new VersionVectorImmutable and true if present; otherwise returns unmodified instance and false.
 	Remove(key K) (VersionVectorImmutable[K, T, S], bool)

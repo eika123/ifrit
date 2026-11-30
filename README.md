@@ -173,6 +173,10 @@ Ifrit supplies defaults for behavioral settings while requiring `ca_addr`:
 - `reconciliation_strategy` (`string`, default `"naive"`): Note/state reconciliation strategy.
 - `session_timeout` (`int32`, default `30`): Reconciliation session timeout (in seconds).
 - `viz_update_interval` (`int32`, default `10`): Visualizer update interval (in seconds).
+- `data_plane_max_msg_bytes` (`int`, default `0`): Node-level default max gRPC protobuf message size (bytes) for `services.DataPlane` (overridable per service; `0` preserves `grpc-go`'s built-in 4 MiB default).
+- `data_plane_stream_window_bytes` (`int32`, default `0`): Node-level default HTTP/2 initial per-stream flow-control window in bytes (`0` preserves `grpc-go`'s built-in default).
+- `data_plane_conn_window_bytes` (`int32`, default `0`): Node-level default HTTP/2 initial connection flow-control window in bytes (`0` preserves `grpc-go`'s built-in default).
+- `data_plane_max_streams_per_conn` (`uint32`, default `0`): Node-level default HTTP/2 `MAX_CONCURRENT_STREAMS` per connection on dedicated data servers (`0` preserves `grpc-go`'s built-in default).
 
 ### Common `just` Commands
 - `just check`: Run `go fmt`, `go vet`, `go build`, `go test`, and `go test -race`.

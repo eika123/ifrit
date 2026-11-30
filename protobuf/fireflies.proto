@@ -37,6 +37,28 @@ message Note {
     Signature signature = 4;
 }
 
+message ServiceEntry {
+    string id = 1;
+    uint64 version = 2;
+    repeated string data_addrs = 3;
+}
+
+message ServiceNote {
+    bytes id = 1;
+    uint64 epoch = 2;
+    repeated ServiceEntry services = 3;
+    Signature signature = 4;
+}
+
+message ServiceAccusation {
+    uint32 ring_num = 1;
+    uint64 service_version = 2;
+    string service_id = 3;
+    bytes accuser = 4;
+    bytes accused = 5;
+    Signature signature = 6;
+}
+
 // Raw elliptic signature
 message Signature {
     bytes r = 1;

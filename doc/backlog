@@ -81,6 +81,7 @@
 
     - fix channel hack in launcher.go function startApplication, i.e with callback function that is returned?
     - likely the concerns of regular ifrit nodes and the CA should be more separated in the bootstrapping launcher.
+    - Add an unsynchronized mutable `VersionVector` implementation in `digestmaps` for callers like `ServiceDirectory` (`core/discovery/service_directory.go`) that already synchronize cross-field invariants with an outer mutex (`sd.mu`), avoiding redundant inner locks on `activeServices` / `activeAccusations`.
 
 
 - Testing overhaul

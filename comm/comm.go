@@ -97,6 +97,8 @@ func WithCloseHook(fn func() error) Option {
 type Comm struct {
 	s *gRPCServer
 	*gRPCClient
+	serverTLS  *tls.Config
+	clientTLS  *tls.Config
 	closeHooks []func() error
 }
 
@@ -135,8 +137,28 @@ func NewComm(cert, caCert *x509.Certificate, priv *ecdsa.PrivateKey, l net.Liste
 	return &Comm{
 		s:          server,
 		gRPCClient: client,
+		serverTLS:  serverConf,
+		clientTLS:  clientConf,
 		closeHooks: cfg.closeHooks,
 	}, nil
+}
+
+// ServerTLSConfig returns a clone of the node's mTLS server tls.Config so
+// callers can create dedicated data-plane gRPC servers without mutating Comm's config.
+func (c *Comm) ServerTLSConfig() *tls.Config {
+	if c == nil || c.serverTLS == nil {
+		return nil
+	}
+	return c.serverTLS.Clone()
+}
+
+// ClientTLSConfig returns a clone of the node's mTLS client tls.Config so
+// callers can create dedicated data-plane connection pools without mutating Comm's config.
+func (c *Comm) ClientTLSConfig() *tls.Config {
+	if c == nil || c.clientTLS == nil {
+		return nil
+	}
+	return c.clientTLS.Clone()
 }
 
 // RegisterService registers an arbitrary gRPC service implementation on the node's mTLS server,

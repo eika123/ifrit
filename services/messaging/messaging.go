@@ -187,6 +187,10 @@ func (s *Service) HandleStream(serviceID string, handler StreamHandler) error {
 
 // Send dispatches a synchronous unary message routed to serviceID on addr.
 func (s *Service) Send(ctx context.Context, serviceID, addr string, data []byte) ([]byte, error) {
+	return s.sendWithConnProvider(ctx, s.connProvider, serviceID, addr, data)
+}
+
+func (s *Service) sendWithConnProvider(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string, data []byte) ([]byte, error) {
 	if ctx == nil {
 		ctx = s.baseCtx
 	}
@@ -199,7 +203,10 @@ func (s *Service) Send(ctx context.Context, serviceID, addr string, data []byte)
 		defer func() { <-s.sem }()
 	}
 
-	cc, err := s.connProvider(ctx, addr)
+	if cp == nil {
+		cp = s.connProvider
+	}
+	cc, err := cp(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -229,10 +236,14 @@ func (s *Service) Send(ctx context.Context, serviceID, addr string, data []byte)
 
 // SendAsync dispatches a unary message in a goroutine and delivers the result on the returned channel.
 func (s *Service) SendAsync(serviceID, addr string, data []byte) chan *Message {
+	return s.sendAsyncWithConnProvider(s.connProvider, serviceID, addr, data)
+}
+
+func (s *Service) sendAsyncWithConnProvider(cp reconcile.ConnProvider, serviceID, addr string, data []byte) chan *Message {
 	ch := make(chan *Message, 1)
 	go func() {
 		defer close(ch)
-		respData, err := s.Send(s.baseCtx, serviceID, addr, data)
+		respData, err := s.sendWithConnProvider(s.baseCtx, cp, serviceID, addr, data)
 		if err != nil && respData == nil {
 			ch <- &Message{Error: err}
 			return
@@ -245,19 +256,26 @@ func (s *Service) SendAsync(serviceID, addr string, data []byte) chan *Message {
 // OpenStream opens a bidirectional byte stream routed to serviceID on addr.
 // Close inputCh when done sending; replyCh is closed automatically when the stream terminates.
 func (s *Service) OpenStream(ctx context.Context, serviceID, addr string) (inputCh chan<- []byte, replyCh <-chan []byte) {
+	return s.openStreamWithConnProvider(ctx, s.connProvider, serviceID, addr)
+}
+
+func (s *Service) openStreamWithConnProvider(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string) (inputCh chan<- []byte, replyCh <-chan []byte) {
 	in := make(chan []byte)
 	out := make(chan []byte)
-	go s.runOutboundStream(ctx, serviceID, addr, in, out)
+	go s.runOutboundStream(ctx, cp, serviceID, addr, in, out)
 	return in, out
 }
 
-func (s *Service) runOutboundStream(ctx context.Context, serviceID, addr string, input, reply chan []byte) {
+func (s *Service) runOutboundStream(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string, input, reply chan []byte) {
 	defer close(reply)
 
 	if ctx == nil {
 		ctx = s.baseCtx
 	}
-	cc, err := s.connProvider(ctx, addr)
+	if cp == nil {
+		cp = s.connProvider
+	}
+	cc, err := cp(ctx, addr)
 	if err != nil {
 		log.Error("messaging: dial failed", "addr", addr, "err", err)
 		return

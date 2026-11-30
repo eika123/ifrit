@@ -17,4 +17,10 @@ removal_timeout: 30
 max_concurrent_messages: 5
 use_compression: true
 
+# Data-plane gRPC defaults (overridable per service; 0 = grpc-go built-in default)
+data_plane_max_msg_bytes: 0
+data_plane_stream_window_bytes: 0
+data_plane_conn_window_bytes: 0
+data_plane_max_streams_per_conn: 0
+
 viz_update_interval: 10

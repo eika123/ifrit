@@ -113,11 +113,12 @@ func (e *serviceStoreEntry) setRemoteFP(peerID string, fp []byte) {
 
 // RegisterService registers a third-party service on this node, creating its deterministic
 // RingSuperOverlay over S_svc and publishing a signed ServiceNote into ifrit/services.
-func (n *Node) RegisterService(serviceID string, version uint64, healthCheck func() bool) (*discovery.RingSuperOverlay, error) {
+// Optional dataAddrs advertise dedicated data-plane gRPC server addresses for this service.
+func (n *Node) RegisterService(serviceID string, version uint64, healthCheck func() bool, dataAddrs ...string) (*discovery.RingSuperOverlay, error) {
 	if n.view == nil || n.view.ServiceDirectory() == nil {
 		return nil, errors.New("service directory is not initialized")
 	}
-	_, overlay, err := n.view.ServiceDirectory().RegisterLocalService(n.cs, serviceID, version, healthCheck)
+	_, overlay, err := n.view.ServiceDirectory().RegisterLocalService(n.cs, serviceID, version, healthCheck, dataAddrs...)
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +347,15 @@ func (n *Node) IsLiveServiceMember(serviceID, peerID string) bool {
 		return false
 	}
 	return n.view.ServiceDirectory().IsLiveMember(serviceID, peerID)
+}
+
+// ServiceDataAddrs returns a defensive copy of peerID's signed dedicated data-plane
+// gRPC addresses for serviceID if peerID is currently a live, non-evicted member.
+func (n *Node) ServiceDataAddrs(serviceID, peerID string) []string {
+	if n.view == nil || n.view.ServiceDirectory() == nil {
+		return nil
+	}
+	return n.view.ServiceDirectory().ServiceDataAddrs(serviceID, peerID)
 }
 
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.

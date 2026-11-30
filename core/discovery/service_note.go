@@ -5,8 +5,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/eika123/ifrit/digestmaps"
+	pb "github.com/eika123/ifrit/protobuf"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -17,12 +23,21 @@ const (
 	// to bound wire payloads and memory consumption against Byzantine peers.
 	MaxServicesPerNote = 128
 
-	serviceNoteWireVersion byte = 1
+	// MaxDataAddrsPerService caps the number of dedicated data-plane server addresses
+	// advertised per service entry to bound wire payloads against Byzantine peers.
+	MaxDataAddrsPerService = 16
+
+	// MaxDataAddrLength caps the byte length of a single data-plane host:port string.
+	MaxDataAddrLength = 256
 )
+
+var deterministicProtoMarshal = proto.MarshalOptions{Deterministic: true}
 
 var (
 	ErrInvalidServiceID     = errors.New("invalid service id: must match [a-z0-9._-]{1,64}")
 	ErrTooManyServices      = errors.New("service note exceeds maximum service count")
+	ErrTooManyDataAddrs     = errors.New("service entry exceeds maximum data address count")
+	ErrInvalidDataAddr      = errors.New("invalid service data address")
 	ErrMalformedServiceNote = errors.New("malformed service note binary payload")
 	ErrNilServiceNote       = errors.New("service note is nil")
 )
@@ -43,43 +58,112 @@ func ValidateServiceID(serviceID string) error {
 	return nil
 }
 
-func serviceKeyExtractor(serviceID string) string {
-	return serviceID
+// ValidateDataAddr checks that addr is a valid host:port string with a port in 1..65535
+// and length <= MaxDataAddrLength, containing no ASCII whitespace or control characters.
+// Uses net.SplitHostPort (rather than netip.ParseAddrPort) so DNS hostnames such as
+// Docker service names remain valid alongside IPv4 and bracketed IPv6 literals.
+func ValidateDataAddr(addr string) error {
+	if len(addr) == 0 || len(addr) > MaxDataAddrLength {
+		return fmt.Errorf("%w: %q", ErrInvalidDataAddr, addr)
+	}
+	if strings.ContainsFunc(addr, func(r rune) bool { return r <= 0x20 || r >= 0x7f }) {
+		return fmt.Errorf("%w: invalid character in %q", ErrInvalidDataAddr, addr)
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return fmt.Errorf("%w: %q", ErrInvalidDataAddr, addr)
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 {
+		return fmt.Errorf("%w: invalid port in %q", ErrInvalidDataAddr, addr)
+	}
+	return nil
 }
 
-func serviceEntryHasher(vi digestmaps.VersionedItem[string]) digestmaps.DigestSymbol {
+// CanonicalizeDataAddrs validates, deduplicates, sorts, and defensively clones addrs.
+// Returns nil, nil when addrs is empty.
+func CanonicalizeDataAddrs(addrs []string) ([]string, error) {
+	if len(addrs) == 0 {
+		return nil, nil
+	}
+	if len(addrs) > MaxDataAddrsPerService {
+		return nil, fmt.Errorf("%w: %d > %d", ErrTooManyDataAddrs, len(addrs), MaxDataAddrsPerService)
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if err := ValidateDataAddr(a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return out, nil
+}
+
+// ServiceEntry identifies a hosted service and its optional dedicated data-plane
+// gRPC server addresses (host:port). Empty DataAddrs means the service shares the
+// host's Fireflies control gRPC address.
+type ServiceEntry struct {
+	ID        string
+	DataAddrs []string
+}
+
+func serviceKeyExtractor(entry ServiceEntry) string {
+	return entry.ID
+}
+
+func serviceEntryHasher(vi digestmaps.VersionedItem[ServiceEntry]) digestmaps.DigestSymbol {
 	h := sha256.New()
 	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], uint64(len(vi.Item)))
+	binary.BigEndian.PutUint64(buf[:], uint64(len(vi.Item.ID)))
 	h.Write(buf[:])
-	h.Write([]byte(vi.Item))
+	h.Write([]byte(vi.Item.ID))
 	binary.BigEndian.PutUint64(buf[:], vi.Version)
 	h.Write(buf[:])
+
+	addrs := canonicalSliceNoErr(vi.Item.DataAddrs)
+	binary.BigEndian.PutUint64(buf[:], uint64(len(addrs)))
+	h.Write(buf[:])
+	for _, a := range addrs {
+		binary.BigEndian.PutUint64(buf[:], uint64(len(a)))
+		h.Write(buf[:])
+		h.Write([]byte(a))
+	}
 	sum := h.Sum(nil)
 	return digestmaps.DigestSymbol(binary.BigEndian.Uint64(sum[:8]))
 }
 
+func canonicalSliceNoErr(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	cp := slices.Clone(in)
+	slices.Sort(cp)
+	return slices.Compact(cp)
+}
+
 // NewServiceVector returns an empty immutable version vector for a node's hosted services.
-func NewServiceVector() digestmaps.VersionVectorImmutable[string, string, digestmaps.DigestSymbol] {
-	return digestmaps.NewVersionVectorImmutable[string, string, digestmaps.DigestSymbol](
+func NewServiceVector() digestmaps.VersionVectorImmutable[string, ServiceEntry, digestmaps.DigestSymbol] {
+	return digestmaps.NewVersionVectorImmutable(
 		serviceKeyExtractor,
 		serviceEntryHasher,
 	)
 }
 
 // ServiceNote is a signed, epoch-versioned snapshot of all third-party services
-// hosted by a peer, wrapping a VersionVectorImmutable mapping serviceID -> serviceVersion.
+// hosted by a peer, wrapping a VersionVectorImmutable mapping serviceID -> (ServiceEntry, version).
 // It is the Service Discovery counterpart to Fireflies' host Note.
 type ServiceNote struct {
 	id        string
-	services  digestmaps.VersionVectorImmutable[string, string, digestmaps.DigestSymbol]
+	services  digestmaps.VersionVectorImmutable[string, ServiceEntry, digestmaps.DigestSymbol]
 	signature *signature
 }
 
 // NewSignedServiceNote creates and ECDSA-signs a ServiceNote for peer id.
 func NewSignedServiceNote(
 	id string,
-	services digestmaps.VersionVectorImmutable[string, string, digestmaps.DigestSymbol],
+	services digestmaps.VersionVectorImmutable[string, ServiceEntry, digestmaps.DigestSymbol],
 	s signer,
 ) (*ServiceNote, error) {
 	if id == "" {
@@ -95,9 +179,32 @@ func NewSignedServiceNote(
 		return nil, errNoPrivKey
 	}
 
+	// Validate and defensively clone all entries so caller mutations cannot corrupt signed bytes.
+	elems := digestmaps.OrderedElements(services, serviceKeyExtractor)
+	cleanItems := make([]digestmaps.VersionedItem[ServiceEntry], 0, len(elems))
+	for _, elem := range elems {
+		if err := ValidateServiceID(elem.Item.ID); err != nil {
+			return nil, err
+		}
+		canonAddrs, err := CanonicalizeDataAddrs(elem.Item.DataAddrs)
+		if err != nil {
+			return nil, err
+		}
+		cleanItems = append(cleanItems, digestmaps.VersionedItem[ServiceEntry]{
+			Item:    ServiceEntry{ID: elem.Item.ID, DataAddrs: canonAddrs},
+			Version: elem.Version,
+		})
+	}
+	cleanVV := digestmaps.NewVersionVectorImmutableSnapshot(
+		services.Epoch(),
+		serviceKeyExtractor,
+		serviceEntryHasher,
+		cleanItems...,
+	)
+
 	note := &ServiceNote{
 		id:       id,
-		services: services,
+		services: cleanVV,
 	}
 	r, sigS, err := s.Sign(note.UnsignedBytes())
 	if err != nil {
@@ -139,6 +246,19 @@ func (n *ServiceNote) ServiceVersion(serviceID string) (uint64, bool) {
 	return entry.Version, true
 }
 
+// DataAddrs returns a defensive copy of the dedicated data-plane addresses
+// advertised for serviceID, or nil if none were advertised.
+func (n *ServiceNote) DataAddrs(serviceID string) []string {
+	if n == nil || n.services == nil {
+		return nil
+	}
+	entry, ok := n.services.GetOne(serviceID)
+	if !ok || len(entry.Item.DataAddrs) == 0 {
+		return nil
+	}
+	return slices.Clone(entry.Item.DataAddrs)
+}
+
 func (n *ServiceNote) Services() map[string]uint64 {
 	if n == nil || n.services == nil {
 		return nil
@@ -146,18 +266,11 @@ func (n *ServiceNote) Services() map[string]uint64 {
 	return n.services.Versions()
 }
 
-func (n *ServiceNote) Vector() digestmaps.VersionVectorImmutable[string, string, digestmaps.DigestSymbol] {
+func (n *ServiceNote) Vector() digestmaps.VersionVectorImmutable[string, ServiceEntry, digestmaps.DigestSymbol] {
 	if n == nil {
 		return nil
 	}
 	return n.services
-}
-
-func (n *ServiceNote) VectorFingerprint() digestmaps.DigestSymbol {
-	if n == nil || n.services == nil {
-		return 0
-	}
-	return n.services.Fingerprint()
 }
 
 func (n *ServiceNote) Signature() (r, s []byte) {
@@ -167,24 +280,101 @@ func (n *ServiceNote) Signature() (r, s []byte) {
 	return n.signature.r, n.signature.s
 }
 
-// UnsignedBytes returns the canonical deterministic binary representation of
-// (version, id, epoch, sorted (serviceID, serviceVersion) entries) used for both
-// ECDSA signing and CryptographicIdentity SHA-256 hashing.
+// toUnsignedPb constructs the canonical sorted unsigned protobuf representation of n.
+func (n *ServiceNote) toUnsignedPb() *pb.ServiceNote {
+	ordered := digestmaps.OrderedElements(n.services, serviceKeyExtractor)
+	entries := make([]*pb.ServiceEntry, 0, len(ordered))
+	for _, entry := range ordered {
+		entries = append(entries, &pb.ServiceEntry{
+			Id:        entry.Item.ID,
+			Version:   entry.Version,
+			DataAddrs: canonicalSliceNoErr(entry.Item.DataAddrs),
+		})
+	}
+	return &pb.ServiceNote{
+		Id:       []byte(n.id),
+		Epoch:    n.Epoch(),
+		Services: entries,
+	}
+}
+
+// ToPbMsg converts n to its protobuf wire representation (including signature if present).
+func (n *ServiceNote) ToPbMsg() *pb.ServiceNote {
+	if n == nil {
+		return nil
+	}
+	msg := n.toUnsignedPb()
+	if n.signature != nil {
+		msg.Signature = &pb.Signature{
+			R: n.signature.r,
+			S: n.signature.s,
+		}
+	}
+	return msg
+}
+
+// ServiceNoteFromPb validates and converts a protobuf ServiceNote into an internal *ServiceNote,
+// reconstructing its VersionVectorImmutable with exact wire epoch and fingerprint.
+func ServiceNoteFromPb(pbNote *pb.ServiceNote) (*ServiceNote, error) {
+	if pbNote == nil {
+		return nil, ErrNilServiceNote
+	}
+	if len(pbNote.GetId()) == 0 {
+		return nil, fmt.Errorf("%w: empty peer id", ErrMalformedServiceNote)
+	}
+	pbServices := pbNote.GetServices()
+	if len(pbServices) > MaxServicesPerNote {
+		return nil, fmt.Errorf("%w: count %d > %d", ErrTooManyServices, len(pbServices), MaxServicesPerNote)
+	}
+
+	items := make([]digestmaps.VersionedItem[ServiceEntry], 0, len(pbServices))
+	for _, entry := range pbServices {
+		svcID := entry.GetId()
+		if err := ValidateServiceID(svcID); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrMalformedServiceNote, err)
+		}
+		if len(entry.GetDataAddrs()) > MaxDataAddrsPerService {
+			return nil, fmt.Errorf("%w: %d > %d", ErrTooManyDataAddrs, len(entry.GetDataAddrs()), MaxDataAddrsPerService)
+		}
+		canonAddrs, err := CanonicalizeDataAddrs(entry.GetDataAddrs())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrMalformedServiceNote, err)
+		}
+		items = append(items, digestmaps.VersionedItem[ServiceEntry]{
+			Item:    ServiceEntry{ID: svcID, DataAddrs: canonAddrs},
+			Version: entry.GetVersion(),
+		})
+	}
+
+	vv := digestmaps.NewVersionVectorImmutableSnapshot(
+		pbNote.GetEpoch(),
+		serviceKeyExtractor,
+		serviceEntryHasher,
+		items...,
+	)
+	var sig *signature
+	if pbSig := pbNote.GetSignature(); pbSig != nil && (len(pbSig.GetR()) > 0 || len(pbSig.GetS()) > 0) {
+		sig = &signature{r: pbSig.GetR(), s: pbSig.GetS()}
+	}
+	return &ServiceNote{
+		id:        string(pbNote.GetId()),
+		services:  vv,
+		signature: sig,
+	}, nil
+}
+
+// UnsignedBytes returns the canonical deterministic protobuf representation of
+// (id, epoch, sorted (serviceID, serviceVersion, canonical DataAddrs) entries)
+// used for both ECDSA signing and CryptographicIdentity SHA-256 hashing.
 func (n *ServiceNote) UnsignedBytes() []byte {
 	if n == nil {
 		return nil
 	}
-	ordered := digestmaps.OrderedElements[string, string, digestmaps.DigestSymbol](n.services, serviceKeyExtractor)
-	out := make([]byte, 0, 1+4+len(n.id)+8+4+len(ordered)*24)
-	out = append(out, serviceNoteWireVersion)
-	out = appendUint32Bytes(out, []byte(n.id))
-	out = binary.BigEndian.AppendUint64(out, n.Epoch())
-	out = binary.BigEndian.AppendUint32(out, uint32(len(ordered)))
-	for _, entry := range ordered {
-		out = appendUint32Bytes(out, []byte(entry.Item))
-		out = binary.BigEndian.AppendUint64(out, entry.Version)
+	b, err := deterministicProtoMarshal.Marshal(n.toUnsignedPb())
+	if err != nil {
+		return nil
 	}
-	return out
+	return b
 }
 
 // CryptographicIdentity returns the canonical unsigned payload bytes so
@@ -194,109 +384,23 @@ func (n *ServiceNote) CryptographicIdentity() []byte {
 	return n.UnsignedBytes()
 }
 
-// MarshalBinary encodes the signed ServiceNote for reconcile.ItemCodec transfer.
+// MarshalBinary encodes the signed ServiceNote as protobuf bytes for reconcile.ItemCodec transfer.
 func (n *ServiceNote) MarshalBinary() ([]byte, error) {
 	if n == nil {
 		return nil, ErrNilServiceNote
 	}
-	unsigned := n.UnsignedBytes()
-	r, s := n.Signature()
-	out := make([]byte, 0, len(unsigned)+8+len(r)+len(s))
-	out = append(out, unsigned...)
-	out = appendUint32Bytes(out, r)
-	out = appendUint32Bytes(out, s)
-	return out, nil
+	return deterministicProtoMarshal.Marshal(n.ToPbMsg())
 }
 
-// UnmarshalServiceNote decodes a binary ServiceNote and reconstructs
+// UnmarshalServiceNote decodes a protobuf-encoded ServiceNote and reconstructs
 // its underlying VersionVectorImmutable with exact wire epoch and fingerprint.
 func UnmarshalServiceNote(data []byte) (*ServiceNote, error) {
-	if len(data) < 1 {
+	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty payload", ErrMalformedServiceNote)
 	}
-	if data[0] != serviceNoteWireVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrMalformedServiceNote, data[0])
+	var pbNote pb.ServiceNote
+	if err := proto.Unmarshal(data, &pbNote); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformedServiceNote, err)
 	}
-	rest := data[1:]
-
-	idBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: peer id: %v", ErrMalformedServiceNote, err)
-	}
-	if len(rest) < 12 {
-		return nil, fmt.Errorf("%w: truncated epoch/count", ErrMalformedServiceNote)
-	}
-	epoch := binary.BigEndian.Uint64(rest[:8])
-	count := binary.BigEndian.Uint32(rest[8:12])
-	rest = rest[12:]
-	if count > MaxServicesPerNote {
-		return nil, fmt.Errorf("%w: count %d > %d", ErrTooManyServices, count, MaxServicesPerNote)
-	}
-
-	items := make([]digestmaps.VersionedItem[string], 0, count)
-	for range count {
-		svcBytes, next, err := readUint32Bytes(rest)
-		if err != nil {
-			return nil, fmt.Errorf("%w: service id: %v", ErrMalformedServiceNote, err)
-		}
-		if len(next) < 8 {
-			return nil, fmt.Errorf("%w: truncated service version", ErrMalformedServiceNote)
-		}
-		svcID := string(svcBytes)
-		if err := ValidateServiceID(svcID); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrMalformedServiceNote, err)
-		}
-		ver := binary.BigEndian.Uint64(next[:8])
-		rest = next[8:]
-		items = append(items, digestmaps.VersionedItem[string]{
-			Item:    svcID,
-			Version: ver,
-		})
-	}
-
-	rBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: signature r: %v", ErrMalformedServiceNote, err)
-	}
-	sBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: signature s: %v", ErrMalformedServiceNote, err)
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("%w: %d trailing bytes", ErrMalformedServiceNote, len(rest))
-	}
-
-	vv := digestmaps.NewVersionVectorImmutableSnapshot[string, string, digestmaps.DigestSymbol](
-		epoch,
-		serviceKeyExtractor,
-		serviceEntryHasher,
-		items...,
-	)
-	var sig *signature
-	if len(rBytes) > 0 || len(sBytes) > 0 {
-		sig = &signature{r: rBytes, s: sBytes}
-	}
-	return &ServiceNote{
-		id:        string(idBytes),
-		services:  vv,
-		signature: sig,
-	}, nil
-}
-
-func appendUint32Bytes(dst, b []byte) []byte {
-	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))
-	return append(dst, b...)
-}
-
-func readUint32Bytes(src []byte) ([]byte, []byte, error) {
-	if len(src) < 4 {
-		return nil, nil, errors.New("truncated length prefix")
-	}
-	n := int(binary.BigEndian.Uint32(src[:4]))
-	src = src[4:]
-	if n < 0 || len(src) < n {
-		return nil, nil, errors.New("truncated field payload")
-	}
-	out := append([]byte(nil), src[:n]...)
-	return out, src[n:], nil
+	return ServiceNoteFromPb(&pbNote)
 }

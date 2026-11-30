@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -102,6 +103,11 @@ type commService interface {
 	Addr() string
 	Start()
 	Stop()
+}
+
+type tlsConfigProvider interface {
+	ServerTLSConfig() *tls.Config
+	ClientTLSConfig() *tls.Config
 }
 
 type NodeIdentityCatalog interface {
@@ -326,6 +332,28 @@ func (n *Node) EnsureGRPCService(desc *grpc.ServiceDesc, factory func() (any, er
 	n.comm.RegisterService(desc, impl)
 	n.registeredGRPCServices[desc.ServiceName] = impl
 	return impl, nil
+}
+
+// ServerTLSConfig returns a cloned mTLS server tls.Config if the underlying comm supports it.
+func (n *Node) ServerTLSConfig() *tls.Config {
+	if n == nil || n.comm == nil {
+		return nil
+	}
+	if tp, ok := n.comm.(tlsConfigProvider); ok {
+		return tp.ServerTLSConfig()
+	}
+	return nil
+}
+
+// ClientTLSConfig returns a cloned mTLS client tls.Config if the underlying comm supports it.
+func (n *Node) ClientTLSConfig() *tls.Config {
+	if n == nil || n.comm == nil {
+		return nil
+	}
+	if tp, ok := n.comm.(tlsConfigProvider); ok {
+		return tp.ClientTLSConfig()
+	}
+	return nil
 }
 
 // ValidatePeerCtx extracts and verifies the mTLS client certificate from an

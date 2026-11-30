@@ -1,12 +1,12 @@
 package discovery
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
-)
 
-const serviceAccusationWireVersion byte = 1
+	pb "github.com/eika123/ifrit/protobuf"
+	"google.golang.org/protobuf/proto"
+)
 
 var (
 	ErrMalformedServiceAccusation = errors.New("malformed service accusation binary payload")
@@ -104,90 +104,90 @@ func (a *ServiceAccusation) Signature() (r, s []byte) {
 	return a.signature.r, a.signature.s
 }
 
-// UnsignedBytes returns the canonical deterministic binary representation signed by ECDSA
+func (a *ServiceAccusation) toUnsignedPb() *pb.ServiceAccusation {
+	return &pb.ServiceAccusation{
+		RingNum:        a.ringNum,
+		ServiceVersion: a.serviceVersion,
+		ServiceId:      a.serviceID,
+		Accuser:        []byte(a.accuser),
+		Accused:        []byte(a.accused),
+	}
+}
+
+// ToPbMsg converts a to its protobuf wire representation (including signature if present).
+func (a *ServiceAccusation) ToPbMsg() *pb.ServiceAccusation {
+	if a == nil {
+		return nil
+	}
+	msg := a.toUnsignedPb()
+	if a.signature != nil {
+		msg.Signature = &pb.Signature{
+			R: a.signature.r,
+			S: a.signature.s,
+		}
+	}
+	return msg
+}
+
+// ServiceAccusationFromPb validates and converts a protobuf ServiceAccusation into an internal *ServiceAccusation.
+func ServiceAccusationFromPb(pbAcc *pb.ServiceAccusation) (*ServiceAccusation, error) {
+	if pbAcc == nil {
+		return nil, ErrNilServiceAccusation
+	}
+	serviceID := pbAcc.GetServiceId()
+	if err := ValidateServiceID(serviceID); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformedServiceAccusation, err)
+	}
+	if len(pbAcc.GetAccuser()) == 0 || len(pbAcc.GetAccused()) == 0 {
+		return nil, fmt.Errorf("%w: missing accuser or accused", ErrMalformedServiceAccusation)
+	}
+	var sig *signature
+	if pbSig := pbAcc.GetSignature(); pbSig != nil && (len(pbSig.GetR()) > 0 || len(pbSig.GetS()) > 0) {
+		sig = &signature{r: pbSig.GetR(), s: pbSig.GetS()}
+	}
+	return &ServiceAccusation{
+		ringNum:        pbAcc.GetRingNum(),
+		serviceVersion: pbAcc.GetServiceVersion(),
+		serviceID:      serviceID,
+		accuser:        string(pbAcc.GetAccuser()),
+		accused:        string(pbAcc.GetAccused()),
+		signature:      sig,
+	}, nil
+}
+
+// UnsignedBytes returns the canonical deterministic protobuf representation signed by ECDSA
 // and hashed by CryptographicIdentity.
 func (a *ServiceAccusation) UnsignedBytes() []byte {
 	if a == nil {
 		return nil
 	}
-	out := make([]byte, 0, 1+4+8+12+len(a.serviceID)+len(a.accuser)+len(a.accused))
-	out = append(out, serviceAccusationWireVersion)
-	out = binary.BigEndian.AppendUint32(out, a.ringNum)
-	out = binary.BigEndian.AppendUint64(out, a.serviceVersion)
-	out = appendUint32Bytes(out, []byte(a.serviceID))
-	out = appendUint32Bytes(out, []byte(a.accuser))
-	out = appendUint32Bytes(out, []byte(a.accused))
-	return out
+	b, err := deterministicProtoMarshal.Marshal(a.toUnsignedPb())
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func (a *ServiceAccusation) CryptographicIdentity() []byte {
 	return a.UnsignedBytes()
 }
 
-// MarshalBinary encodes the signed ServiceAccusation for reconcile.ItemCodec transfer.
+// MarshalBinary encodes the signed ServiceAccusation as protobuf bytes for reconcile.ItemCodec transfer.
 func (a *ServiceAccusation) MarshalBinary() ([]byte, error) {
 	if a == nil {
 		return nil, ErrNilServiceAccusation
 	}
-	unsigned := a.UnsignedBytes()
-	r, s := a.Signature()
-	out := make([]byte, 0, len(unsigned)+8+len(r)+len(s))
-	out = append(out, unsigned...)
-	out = appendUint32Bytes(out, r)
-	out = appendUint32Bytes(out, s)
-	return out, nil
+	return deterministicProtoMarshal.Marshal(a.ToPbMsg())
 }
 
-// UnmarshalServiceAccusation decodes a binary ServiceAccusation.
+// UnmarshalServiceAccusation decodes a protobuf-encoded ServiceAccusation.
 func UnmarshalServiceAccusation(data []byte) (*ServiceAccusation, error) {
-	if len(data) < 13 {
-		return nil, fmt.Errorf("%w: payload too short", ErrMalformedServiceAccusation)
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: empty payload", ErrMalformedServiceAccusation)
 	}
-	if data[0] != serviceAccusationWireVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrMalformedServiceAccusation, data[0])
-	}
-	ringNum := binary.BigEndian.Uint32(data[1:5])
-	serviceVersion := binary.BigEndian.Uint64(data[5:13])
-	rest := data[13:]
-
-	svcBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: service id: %v", ErrMalformedServiceAccusation, err)
-	}
-	serviceID := string(svcBytes)
-	if err := ValidateServiceID(serviceID); err != nil {
+	var pbAcc pb.ServiceAccusation
+	if err := proto.Unmarshal(data, &pbAcc); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMalformedServiceAccusation, err)
 	}
-	accuserBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: accuser: %v", ErrMalformedServiceAccusation, err)
-	}
-	accusedBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: accused: %v", ErrMalformedServiceAccusation, err)
-	}
-	rBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: signature r: %v", ErrMalformedServiceAccusation, err)
-	}
-	sBytes, rest, err := readUint32Bytes(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%w: signature s: %v", ErrMalformedServiceAccusation, err)
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("%w: %d trailing bytes", ErrMalformedServiceAccusation, len(rest))
-	}
-
-	var sig *signature
-	if len(rBytes) > 0 || len(sBytes) > 0 {
-		sig = &signature{r: rBytes, s: sBytes}
-	}
-	return &ServiceAccusation{
-		ringNum:        ringNum,
-		serviceVersion: serviceVersion,
-		serviceID:      serviceID,
-		accuser:        string(accuserBytes),
-		accused:        string(accusedBytes),
-		signature:      sig,
-	}, nil
+	return ServiceAccusationFromPb(&pbAcc)
 }

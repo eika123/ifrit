@@ -93,6 +93,20 @@ func (vv *versionVectorImmutable[K, T, S]) AddItem(versionedItem VersionedItem[T
 	}, true
 }
 
+func (vv *versionVectorImmutable[K, T, S]) AddItemBumpVersion(
+	versionedItem VersionedItem[T],
+	equal func(a, b T) bool,
+) (VersionVectorImmutable[K, T, S], bool) {
+	key := vv.keyFunc(versionedItem.Item)
+	if curr, exists := vv.items[key]; exists && versionedItem.Version <= curr.Version {
+		if equal != nil && equal(curr.Item, versionedItem.Item) {
+			return vv, false
+		}
+		versionedItem.Version = curr.Version + 1
+	}
+	return vv.AddItem(versionedItem)
+}
+
 func (vv *versionVectorImmutable[K, T, S]) GetOne(key K) (VersionedItem[T], bool) {
 	entry, exists := vv.items[key]
 	if !exists {

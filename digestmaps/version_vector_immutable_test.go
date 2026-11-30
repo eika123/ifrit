@@ -63,6 +63,57 @@ func TestVersionVectorImmutable_EpochAndImmutability(t *testing.T) {
 	assert.Equal(t, v2.Versions(), restored.Versions())
 }
 
+func TestVersionVectorImmutable_AddItemBumpVersion(t *testing.T) {
+	type entry struct {
+		key string
+		val string
+	}
+	keyFn := func(e entry) string { return e.key }
+	hasher := func(vi VersionedItem[entry]) DigestSymbol {
+		h := MustDefaultHasher[string]()
+		return h(fmt.Sprintf("%s:%s:%d", vi.Item.key, vi.Item.val, vi.Version))
+	}
+	sameVal := func(a, b entry) bool { return a.val == b.val }
+
+	v0 := NewVersionVectorImmutable[string, entry, DigestSymbol](keyFn, hasher)
+
+	// New key uses the requested initial version.
+	v1, changed := v0.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr1"}, Version: 1}, sameVal)
+	require.True(t, changed)
+	got, ok := v1.GetOne("svc")
+	require.True(t, ok)
+	assert.Equal(t, uint64(1), got.Version)
+	assert.Equal(t, "addr1", got.Item.val)
+
+	// Identical payload at <= current version is an idempotent no-op.
+	v1Same, changed := v1.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr1"}, Version: 1}, sameVal)
+	assert.False(t, changed)
+	assert.Equal(t, v1.Epoch(), v1Same.Epoch())
+
+	// Changed payload at <= current version auto-bumps to curr.Version + 1.
+	v2, changed := v1.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr2"}, Version: 1}, sameVal)
+	require.True(t, changed)
+	got, ok = v2.GetOne("svc")
+	require.True(t, ok)
+	assert.Equal(t, uint64(2), got.Version)
+	assert.Equal(t, "addr2", got.Item.val)
+	assert.Equal(t, uint64(2), v2.Epoch())
+
+	// Explicit higher version is honored even when payload is unchanged.
+	v3, changed := v2.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr2"}, Version: 5}, sameVal)
+	require.True(t, changed)
+	got, ok = v3.GetOne("svc")
+	require.True(t, ok)
+	assert.Equal(t, uint64(5), got.Version)
+
+	// Nil equal function always bumps when version <= curr.Version.
+	v4, changed := v3.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr2"}, Version: 1}, nil)
+	require.True(t, changed)
+	got, ok = v4.GetOne("svc")
+	require.True(t, ok)
+	assert.Equal(t, uint64(6), got.Version)
+}
+
 func TestVersionVectorMutable_EpochMonotonicity(t *testing.T) {
 	keyFn := func(s string) string { return s }
 	vv := NewVersionVectorMutable[string, string, DigestSymbol](keyFn, testStringVersionHasher)

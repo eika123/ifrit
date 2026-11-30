@@ -2,6 +2,7 @@ package ifrit
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
@@ -26,9 +27,10 @@ import (
 )
 
 type Client struct {
-	node     *core.Node
-	identity *identity.Identity
-	strategy string
+	node              *core.Node
+	identity          *identity.Identity
+	strategy          string
+	dataPlaneDefaults comm.DataPlaneDefaults
 }
 
 type Config struct {
@@ -67,6 +69,7 @@ type Config struct {
 	UseViz                 *bool
 	VizAddr                string
 	VizUpdateInterval      time.Duration
+	DataPlaneDefaults      *comm.DataPlaneDefaults
 }
 
 var (
@@ -182,9 +185,10 @@ func NewClient(config *Config) (*Client, error) {
 	}
 
 	return &Client{
-		node:     n,
-		identity: id,
-		strategy: resolved.nodeOpts.ReconciliationStrategy,
+		node:              n,
+		identity:          id,
+		strategy:          resolved.nodeOpts.ReconciliationStrategy,
+		dataPlaneDefaults: resolved.dataPlaneDefaults,
 	}, nil
 }
 
@@ -283,6 +287,30 @@ func (c *Client) IsLiveServiceMember(serviceID, peerID string) bool {
 	return c.node.IsLiveServiceMember(serviceID, peerID)
 }
 
+// ServiceDataAddrs returns a defensive copy of peerID's signed dedicated data-plane
+// gRPC addresses for serviceID if peerID is currently a live, non-evicted member.
+func (c *Client) ServiceDataAddrs(serviceID, peerID string) []string {
+	return c.node.ServiceDataAddrs(serviceID, peerID)
+}
+
+// ServerTLSConfig returns a cloned mTLS server tls.Config for dedicated data-plane servers.
+func (c *Client) ServerTLSConfig() *tls.Config {
+	return c.node.ServerTLSConfig()
+}
+
+// ClientTLSConfig returns a cloned mTLS client tls.Config for dedicated data-plane connection pools.
+func (c *Client) ClientTLSConfig() *tls.Config {
+	return c.node.ClientTLSConfig()
+}
+
+// DataPlaneDefaults returns the node-level data-plane gRPC defaults loaded from config.
+func (c *Client) DataPlaneDefaults() comm.DataPlaneDefaults {
+	if c == nil {
+		return comm.DataPlaneDefaults{}
+	}
+	return c.dataPlaneDefaults
+}
+
 // ServiceNeighbours returns the deterministic k-ring neighbors from serviceID's RingSuperOverlay.
 func (c *Client) ServiceNeighbours(serviceID string) []PeerInfo {
 	return c.node.ServiceNeighbours(serviceID)
@@ -290,11 +318,12 @@ func (c *Client) ServiceNeighbours(serviceID string) []PeerInfo {
 
 // RegisterService announces serviceID on this node, creating its deterministic RingSuperOverlay
 // over S_svc and publishing a signed ServiceNote into ifrit/services.
-func (c *Client) RegisterService(serviceID string, version uint64, healthCheck func() bool) (*discovery.RingSuperOverlay, error) {
+// Optional dataAddrs advertise dedicated data-plane gRPC server addresses for this service.
+func (c *Client) RegisterService(serviceID string, version uint64, healthCheck func() bool, dataAddrs ...string) (*discovery.RingSuperOverlay, error) {
 	if c == nil || c.node == nil {
 		return nil, errors.New("ifrit client is nil")
 	}
-	return c.node.RegisterService(serviceID, version, healthCheck)
+	return c.node.RegisterService(serviceID, version, healthCheck, dataAddrs...)
 }
 
 // UnregisterService detaches serviceID's store reconcilers and super-overlay, and publishes
@@ -466,10 +495,11 @@ func configSearchPaths(envPaths string) []string {
 }
 
 type resolvedClientConfig struct {
-	caAddr         string
-	pingTimeout    time.Duration
-	useCompression bool
-	nodeOpts       core.Options
+	caAddr            string
+	pingTimeout       time.Duration
+	useCompression    bool
+	nodeOpts          core.Options
+	dataPlaneDefaults comm.DataPlaneDefaults
 }
 
 func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
@@ -505,11 +535,23 @@ func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
 	v.SetDefault("use_compression", true)
 	v.SetDefault("reconciliation_strategy", "riblt")
 	v.SetDefault("viz_update_interval", 10)
+	v.SetDefault("data_plane_max_msg_bytes", 0)
+	v.SetDefault("data_plane_stream_window_bytes", 0)
+	v.SetDefault("data_plane_conn_window_bytes", 0)
+	v.SetDefault("data_plane_max_streams_per_conn", 0)
+
+	dpDefaults := comm.DataPlaneDefaults{
+		MaxMsgBytes:       v.GetInt("data_plane_max_msg_bytes"),
+		StreamWindowBytes: v.GetInt32("data_plane_stream_window_bytes"),
+		ConnWindowBytes:   v.GetInt32("data_plane_conn_window_bytes"),
+		MaxStreamsPerConn: v.GetUint32("data_plane_max_streams_per_conn"),
+	}.Sanitize()
 
 	out := resolvedClientConfig{
-		caAddr:         v.GetString("ca_addr"),
-		pingTimeout:    time.Second * time.Duration(v.GetInt32("ping_timeout")),
-		useCompression: v.GetBool("use_compression"),
+		caAddr:            v.GetString("ca_addr"),
+		pingTimeout:       time.Second * time.Duration(v.GetInt32("ping_timeout")),
+		useCompression:    v.GetBool("use_compression"),
+		dataPlaneDefaults: dpDefaults,
 		nodeOpts: core.Options{
 			GossipInterval:         time.Second * time.Duration(v.GetInt32("gossip_interval")),
 			MonitorInterval:        time.Second * time.Duration(v.GetInt32("monitor_interval")),
@@ -570,6 +612,9 @@ func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
 	}
 	if cfg.VizUpdateInterval > 0 {
 		out.nodeOpts.VizUpdateInterval = cfg.VizUpdateInterval
+	}
+	if cfg.DataPlaneDefaults != nil {
+		out.dataPlaneDefaults = cfg.DataPlaneDefaults.Sanitize()
 	}
 
 	return out, nil

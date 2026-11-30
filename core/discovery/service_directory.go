@@ -39,7 +39,10 @@ type ServiceDirectory struct {
 	serviceStore    reconcile.Store[*ServiceNote]
 	serviceAccStore reconcile.Store[*ServiceAccusation]
 
-	// local state -- not reconciled
+	// local state -- not reconciled.
+	// Synchronized by sd.mu alongside membersByService/overlays/serviceTimeouts so readers
+	// never observe half-applied updates; TODO: switch to a lock-free/unsynchronized mutable
+	// VersionVector implementation to avoid redundant inner mutexes.
 	activeServices    digestmaps.VersionVectorMutable[string, *ServiceNote, digestmaps.DigestSymbol]
 	activeAccusations digestmaps.VersionVectorMutable[string, *ServiceAccusation, digestmaps.DigestSymbol]
 
@@ -129,6 +132,8 @@ func (sd *ServiceDirectory) Fingerprint() digestmaps.DigestSymbol {
 
 // Epoch returns the monotonic whole-vector mutation counter of activeServices.
 func (sd *ServiceDirectory) Epoch() uint64 {
+	sd.mu.RLock()
+	defer sd.mu.RUnlock()
 	return sd.activeServices.Epoch()
 }
 
@@ -137,6 +142,8 @@ func (sd *ServiceDirectory) SelfServiceNote() (*ServiceNote, bool) {
 }
 
 func (sd *ServiceDirectory) ActiveServiceNote(peerID string) (*ServiceNote, bool) {
+	sd.mu.RLock()
+	defer sd.mu.RUnlock()
 	entry, ok := sd.activeServices.GetOne(peerID)
 	if !ok {
 		return nil, false
@@ -154,14 +161,19 @@ func (sd *ServiceDirectory) ServiceVersion(peerID, serviceID string) (uint64, bo
 
 // RegisterLocalService attaches serviceID on this node, creates its deterministic
 // RingSuperOverlay seeded with currently live members of S_svc, and publishes a new
-// signed ServiceNote if serviceID was added or its version advanced.
+// signed ServiceNote if serviceID was added, its version advanced, or its DataAddrs changed.
 func (sd *ServiceDirectory) RegisterLocalService(
 	s signer,
 	serviceID string,
 	version uint64,
 	healthCheck func() bool,
+	dataAddrs ...string,
 ) (*ServiceNote, *RingSuperOverlay, error) {
 	if err := ValidateServiceID(serviceID); err != nil {
+		return nil, nil, err
+	}
+	canonAddrs, err := CanonicalizeDataAddrs(dataAddrs)
+	if err != nil {
 		return nil, nil, err
 	}
 	if version == 0 {
@@ -196,23 +208,23 @@ func (sd *ServiceDirectory) RegisterLocalService(
 		currVV = currEntry.Item.Vector()
 	}
 
-	nextVV, changed := currVV.AddItem(digestmaps.VersionedItem[string]{
-		Item:    serviceID,
-		Version: version,
-	})
+	nextVV, changed := currVV.AddItemBumpVersion(
+		digestmaps.VersionedItem[ServiceEntry]{
+			Item:    ServiceEntry{ID: serviceID, DataAddrs: canonAddrs},
+			Version: version,
+		},
+		func(a, b ServiceEntry) bool {
+			return slices.Equal(a.DataAddrs, b.DataAddrs)
+		},
+	)
 	if !changed {
 		return currEntry.Item, overlay, nil
 	}
 
-	note, err := NewSignedServiceNote(sd.self.Id, nextVV, s)
+	note, err := sd.publishLocalNoteLocked(s, nextVV)
 	if err != nil {
 		return nil, nil, err
 	}
-	sd.serviceStore.Insert(note)
-	sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
-		Item:    note,
-		Version: note.Epoch(),
-	})
 	sd.addMemberLocked(serviceID, sd.self)
 	delete(sd.evictedVersions, serviceTimeoutKey(sd.self.Id, serviceID))
 	return note, overlay, nil
@@ -242,16 +254,7 @@ func (sd *ServiceDirectory) UnregisterLocalService(s signer, serviceID string) (
 		return entry.Item, nil
 	}
 
-	note, err := NewSignedServiceNote(sd.self.Id, nextVV, s)
-	if err != nil {
-		return nil, err
-	}
-	sd.serviceStore.Insert(note)
-	sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
-		Item:    note,
-		Version: note.Epoch(),
-	})
-	return note, nil
+	return sd.publishLocalNoteLocked(s, nextVV)
 }
 
 // ShouldRebutService handles a verified self-accusation targeting serviceID at accusedVersion.
@@ -284,35 +287,26 @@ func (sd *ServiceDirectory) ShouldRebutService(
 		if !removed {
 			return nil, false, nil
 		}
-		note, err := NewSignedServiceNote(sd.self.Id, nextVV, s)
+		note, err := sd.publishLocalNoteLocked(s, nextVV)
 		if err != nil {
 			return nil, false, err
 		}
-		sd.serviceStore.Insert(note)
-		sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
-			Item:    note,
-			Version: note.Epoch(),
-		})
 		return note, false, nil
 	}
 
 	nextVer := accusedVersion + 1
-	nextVV, changed := entry.Item.Vector().AddItem(digestmaps.VersionedItem[string]{
-		Item:    serviceID,
+	preservedAddrs := entry.Item.DataAddrs(serviceID)
+	nextVV, changed := entry.Item.Vector().AddItem(digestmaps.VersionedItem[ServiceEntry]{
+		Item:    ServiceEntry{ID: serviceID, DataAddrs: preservedAddrs},
 		Version: nextVer,
 	})
 	if !changed {
 		return nil, false, nil
 	}
-	note, err := NewSignedServiceNote(sd.self.Id, nextVV, s)
+	note, err := sd.publishLocalNoteLocked(s, nextVV)
 	if err != nil {
 		return nil, false, err
 	}
-	sd.serviceStore.Insert(note)
-	sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
-		Item:    note,
-		Version: note.Epoch(),
-	})
 	sd.pruneAccusationsLocked(sd.self.Id, serviceID, nextVer)
 	return note, true, nil
 }
@@ -578,6 +572,28 @@ func (sd *ServiceDirectory) IsLiveMember(serviceID, peerID string) bool {
 	return ok
 }
 
+// ServiceDataAddrs returns a defensive copy of peerID's signed dedicated data-plane
+// server addresses for serviceID if peerID is currently a live, non-evicted member
+// of serviceID (including self). Returns nil if peerID is dead, evicted, or shares
+// the host's control gRPC server.
+func (sd *ServiceDirectory) ServiceDataAddrs(serviceID, peerID string) []string {
+	sd.mu.RLock()
+	defer sd.mu.RUnlock()
+
+	members := sd.membersByService[serviceID]
+	if members == nil {
+		return nil
+	}
+	if _, live := members[peerID]; !live {
+		return nil
+	}
+	entry, ok := sd.activeServices.GetOne(peerID)
+	if !ok || entry.Item == nil {
+		return nil
+	}
+	return entry.Item.DataAddrs(serviceID)
+}
+
 // Overlay returns the locally attached RingSuperOverlay for serviceID, or nil if not attached.
 func (sd *ServiceDirectory) Overlay(serviceID string) *RingSuperOverlay {
 	sd.mu.RLock()
@@ -608,11 +624,22 @@ func (sd *ServiceDirectory) CreateServiceAccusation(
 	if accused.Id == sd.self.Id {
 		return nil, errors.New("cannot accuse self service")
 	}
-	ver, ok := sd.ServiceVersion(accused.Id, serviceID)
+	sd.mu.RLock()
+	entry, hasEntry := sd.activeServices.GetOne(accused.Id)
+	var (
+		ver uint64
+		ok  bool
+	)
+	if hasEntry && entry.Item != nil {
+		ver, ok = entry.Item.ServiceVersion(serviceID)
+	}
+	isPred := ok && sd.isServicePredecessorLocked(serviceID, accused.Id, sd.self.Id, ringNum)
+	sd.mu.RUnlock()
+
 	if !ok {
 		return nil, ErrServiceNotHosted
 	}
-	if !sd.IsServicePredecessor(serviceID, accused.Id, sd.self.Id, ringNum) {
+	if !isPred {
 		return nil, ErrInvalidServiceAccuser
 	}
 	acc, err := NewSignedServiceAccusation(accused.Id, sd.self.Id, serviceID, ver, ringNum, s)
@@ -625,6 +652,22 @@ func (sd *ServiceDirectory) CreateServiceAccusation(
 		return nil, err
 	}
 	return acc, nil
+}
+
+func (sd *ServiceDirectory) publishLocalNoteLocked(
+	s signer,
+	nextVV digestmaps.VersionVectorImmutable[string, ServiceEntry, digestmaps.DigestSymbol],
+) (*ServiceNote, error) {
+	note, err := NewSignedServiceNote(sd.self.Id, nextVV, s)
+	if err != nil {
+		return nil, err
+	}
+	sd.serviceStore.Insert(note)
+	sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
+		Item:    note,
+		Version: note.Epoch(),
+	})
+	return note, nil
 }
 
 func (sd *ServiceDirectory) addMemberLocked(serviceID string, p *Peer) {
