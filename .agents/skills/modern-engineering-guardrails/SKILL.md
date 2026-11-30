@@ -45,7 +45,7 @@ If necessary, explain what is done. The code should always be self-explaining fo
 
 After implementing a piece of code, provide a commit message that details what was done in typically 10-20 lines, prefering short messages with good overall information.
 The commit message must always provide two items:
-* What was your contributioin (the agent).
+* What was your contribution (the agent).
 * What was the contribution of the user.
 
 
