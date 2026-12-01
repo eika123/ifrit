@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/eika123/ifrit"
+	"github.com/eika123/ifrit/crypto/cauth"
+	"github.com/eika123/ifrit/services"
+	"github.com/eika123/ifrit/services/blobdht"
+)
+
+func main() {
+	var (
+		nodes          = flag.Int("nodes", 4, "number of local Fireflies + BlobDHT nodes to launch")
+		partitions     = flag.Uint64("partitions", 2, "number of hash partitions")
+		grpcServers    = flag.Int("grpc-servers", 2, "dedicated data-plane gRPC servers per node (S)")
+		connsPerServer = flag.Int("conns-per-server", 2, "parallel TCP/HTTP2 connections per remote server (C)")
+		chunkSize      = flag.Uint("chunk-size", uint(blobdht.DefaultChunkSize), "chunk size in bytes (default 1 MiB)")
+		consistency    = flag.String("consistency", "cft", "default consistency mode: cft or bft")
+		byzProb        = flag.Float64("byz-prob", blobdht.DefaultByzantineProb, "assumed per-node Byzantine probability f")
+		maxFailProb    = flag.Float64("max-fail-prob", blobdht.DefaultMaxSampleFailProb, "max tolerated BFT sample-majority failure probability")
+		httpBasePort   = flag.Int("http-base-port", 8080, "starting HTTP gateway port (node i listens on base+i)")
+		serviceID      = flag.String("service-id", "blob", "Fireflies service identifier")
+	)
+	flag.Parse()
+
+	mode, err := blobdht.ParseConsistencyMode(*consistency)
+	if err != nil {
+		log.Fatalf("invalid -consistency: %v", err)
+	}
+
+	caDir, err := os.MkdirTemp("", "ifrit-blobdht-ca-*")
+	if err != nil {
+		log.Fatalf("create temp CA dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(caDir) }()
+
+	ca, err := cauth.NewCa(caDir)
+	if err != nil {
+		log.Fatalf("init CA: %v", err)
+	}
+	if err := ca.NewGroup(3, 5); err != nil {
+		log.Fatalf("new CA group: %v", err)
+	}
+	if err := ca.SavePrivateKey(); err != nil {
+		log.Fatalf("save CA key: %v", err)
+	}
+	if err := ca.SaveCertificate(); err != nil {
+		log.Fatalf("save CA cert: %v", err)
+	}
+
+	caLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatalf("reserve CA port: %v", err)
+	}
+	caPort := caLis.Addr().(*net.TCPAddr).Port
+	_ = caLis.Close()
+	go ca.Start("127.0.0.1", strconv.Itoa(caPort))
+	defer ca.Shutdown()
+	caAddr := fmt.Sprintf("127.0.0.1:%d", caPort)
+
+	for range 50 {
+		conn, dialErr := net.DialTimeout("tcp", caAddr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	clients := make([]*ifrit.Client, 0, *nodes)
+	svcs := make([]*blobdht.Service, 0, *nodes)
+	tempDirs := make([]string, 0, *nodes)
+	defer func() {
+		for _, s := range svcs {
+			_ = s.Close()
+		}
+		for _, c := range clients {
+			c.Stop()
+		}
+		for _, d := range tempDirs {
+			_ = os.RemoveAll(d)
+		}
+	}()
+
+	for i := range *nodes {
+		certDir, err := os.MkdirTemp("", fmt.Sprintf("ifrit-blobdht-node%d-*", i))
+		if err != nil {
+			log.Fatalf("create node cert dir: %v", err)
+		}
+		tempDirs = append(tempDirs, certDir)
+
+		c, err := ifrit.NewClient(&ifrit.Config{
+			New:                true,
+			Hostname:           "127.0.0.1",
+			CertPath:           certDir,
+			CAAddr:             caAddr,
+			GossipInterval:     300 * time.Millisecond,
+			MonitorInterval:    500 * time.Millisecond,
+			ViewUpdateInterval: 500 * time.Millisecond,
+			PingTimeout:        250 * time.Millisecond,
+			PingLimit:          3,
+			RemovalTimeout:     2 * time.Second,
+		})
+		if err != nil {
+			log.Fatalf("new client %d: %v", i, err)
+		}
+		clients = append(clients, c)
+
+		svc, err := blobdht.Open(c, *serviceID,
+			blobdht.WithPartitions(*partitions),
+			blobdht.WithChunkSize(uint32(*chunkSize)),
+			blobdht.WithConsistency(mode),
+			blobdht.WithBFTPolicy(blobdht.BFTPolicy{
+				ByzantineProb:        *byzProb,
+				MaxSampleFailureProb: *maxFailProb,
+			}),
+			blobdht.WithDataPlane(services.DataPlaneConfig{
+				GRPCServers:    *grpcServers,
+				ConnsPerServer: *connsPerServer,
+			}),
+		)
+		if err != nil {
+			log.Fatalf("open blobdht on node %d: %v", i, err)
+		}
+		svcs = append(svcs, svc)
+
+		httpPort := *httpBasePort + i
+		go func(nodeIdx, port int, s *blobdht.Service) {
+			if err := s.ServeHTTP(port); err != nil {
+				log.Printf("node %d HTTP server stopped: %v", nodeIdx, err)
+			}
+		}(i, httpPort, svc)
+
+		go c.Start()
+		log.Printf("node %d started: partition=%d dataAddrs=%v http=http://127.0.0.1:%d",
+			i, svc.Partition(), svc.DataAddrs(), httpPort)
+	}
+
+	readyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for i, s := range svcs {
+		if err := s.WaitReady(readyCtx); err != nil {
+			log.Printf("node %d still bootstrapping: %+v", i, s.Readiness())
+		} else {
+			st := s.Readiness()
+			log.Printf("node %d READY: live=%d/%d partitions=%d/%d sampleK=%d",
+				i, st.LiveMembers, st.MinMembers, st.PopulatedPartitions, st.TotalPartitions, st.SampleK)
+		}
+	}
+
+	fmt.Println("\nBlobDHT cluster running. Example commands:")
+	fmt.Printf("  Upload:  curl -T sample.mp4 http://127.0.0.1:%d/user1-bucket/movies/sample.mp4\n", *httpBasePort)
+	fmt.Printf("  Browse:  http://127.0.0.1:%d/user1-bucket/\n", *httpBasePort+1)
+	fmt.Printf("  VLC:     vlc http://127.0.0.1:%d/user1-bucket/movies/sample.mp4\n", *httpBasePort+1)
+	fmt.Printf("  Health:  curl http://127.0.0.1:%d/_health\n", *httpBasePort)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	<-sigCh
+	log.Println("Shutting down BlobDHT cluster...")
+}

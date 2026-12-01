@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package blobdhtpb;
+option go_package = "github.com/eika123/ifrit/services/blobdht/proto;blobdhtpb";
+
+message Signature {
+    bytes r = 1;
+    bytes s = 2;
+}
+
+message Manifest {
+    string bucket = 1;
+    string key = 2;                   // object path within bucket, e.g. "movies/james-bond.mp4"
+    uint64 version = 3;               // fixed to 1 in Phase 1; used for overwrites/tombstones in Phase 2
+    bool deleted = 4;                 // reserved for Phase 2 tombstones
+    uint64 total_size = 5;
+    uint32 chunk_size = 6;            // fixed byte size of all non-final chunks (default 1 MiB)
+    string content_type = 7;          // e.g. "video/mp4", "application/octet-stream"
+    int64 created_unix_nano = 8;
+    repeated bytes chunk_digests = 9; // ordered 32-byte SHA-256 digests of each chunk
+    bytes publisher_id = 10;          // ingest node's raw 32-byte Fireflies peer ID (signed in Phase 3)
+    Signature signature = 11;         // reserved for Phase 3 ECDSA publisher signature
+}
+
+// Chunk is the reconciled item stored directly in ratelessIBLT.ReconcilableStore[*Chunk]
+// and streamed over PutChunks/StreamChunks so reconcile.DefaultItemCodec automatically
+// marshals raw binary bytes via protobuf (zero JSON/base64 overhead).
+message Chunk {
+    bytes digest = 1; // 32-byte SHA-256
+    bytes data = 2;   // raw binary chunk bytes
+}
+
+service BlobDHT {
+    // Phase 1 of BFT K-sampling (read & post-write verification): returns 32-byte SHA-256 of Manifest.
+    rpc GetManifestDigest (GetManifestRequest) returns (GetManifestDigestResponse);
+
+    // Phase 2 of BFT K-sampling (or CFT K=1 remote lookup): returns full Manifest.
+    rpc GetManifest (GetManifestRequest) returns (GetManifestResponse);
+
+    // Lightweight chunk-presence probe so upload verifiers can confirm target partitions hold chunks.
+    rpc HasChunks (HasChunksRequest) returns (HasChunksResponse);
+
+    // Ingest: streams Chunks into the target partition peer's bounded TTL staging cache.
+    rpc PutChunks (stream Chunk) returns (PutChunksResponse);
+
+    // Fast-path commit hint after global Manifest insertion: promotes staged digests into ratelessIBLT.
+    rpc CommitChunks (CommitChunksRequest) returns (CommitChunksResponse);
+
+    // Playback / Read: bidirectional pipeline streaming verified chunks over (S, C) lanes.
+    rpc StreamChunks (stream GetChunkRequest) returns (stream ChunkFrame);
+}
+
+message GetManifestRequest {
+    string bucket = 1;
+    string key = 2;
+}
+
+message GetManifestDigestResponse {
+    bool found = 1;
+    bytes manifest_digest = 2;
+    uint64 version = 3;
+}
+
+message GetManifestResponse {
+    bool found = 1;
+    Manifest manifest = 2;
+}
+
+message HasChunksRequest {
+    repeated bytes chunk_digests = 1;
+}
+
+message HasChunksResponse {
+    repeated bool present = 1; // true if committed (or staged) locally
+}
+
+message PutChunksResponse {
+    uint32 accepted = 1;
+}
+
+message CommitChunksRequest {
+    repeated bytes chunk_digests = 1;
+}
+
+message CommitChunksResponse {
+    uint32 promoted = 1;
+}
+
+message GetChunkRequest {
+    bytes chunk_digest = 1;
+}
+
+message ChunkFrame {
+    bytes chunk_digest = 1;
+    bool found = 2;
+    Chunk chunk = 3; // populated when found=true
+}

@@ -1,0 +1,259 @@
+package blobdht
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/eika123/ifrit/services"
+)
+
+const (
+	DefaultPartitions         uint64        = 4
+	DefaultChunkSize          uint32        = 1 * 1024 * 1024 // 1 MiB (safely below grpc-go's 4 MiB default)
+	DefaultMaxChunkBytes      uint32        = 2 * 1024 * 1024 // 2 MiB hard per-chunk ceiling
+	DefaultIngestFanout       int           = 2
+	DefaultStreamConcurrency  int           = 8
+	DefaultPrefetchChunks     int           = 16
+	DefaultStagingMaxBytes    int64         = 128 * 1024 * 1024 // 128 MiB
+	DefaultStagingTTL         time.Duration = 5 * time.Minute
+	DefaultRPCTimeout         time.Duration = 10 * time.Second
+	DefaultByzantineProb      float64       = 0.20
+	DefaultMaxSampleFailProb  float64       = 0.02 // yields K=9 at f=0.20 (~1.96%)
+	DefaultVerifyPollInterval time.Duration = 100 * time.Millisecond
+)
+
+var (
+	ErrInvalidConfig = errors.New("blobdht: invalid configuration")
+)
+
+// ConsistencyMode controls whether manifest reads and post-write verifications use
+// crash-fault-tolerant single-peer lookup or probabilistic Byzantine K-sampling.
+type ConsistencyMode int
+
+const (
+	// ConsistencyCFT uses K=1 manifest lookup (local fast-path or 1 live peer)
+	// paired with SHA-256 self-verifying chunk streaming and replica failover.
+	ConsistencyCFT ConsistencyMode = iota
+	// ConsistencyBFT uses digests-first K-peer manifest sampling derived from
+	// BFTPolicy (ByzantineProb, MaxSampleFailureProb, optional MaxPartitionLossProb),
+	// failing closed during cluster bootstrap while live membership < N_min.
+	ConsistencyBFT
+)
+
+func (m ConsistencyMode) String() string {
+	switch m {
+	case ConsistencyCFT:
+		return "cft"
+	case ConsistencyBFT:
+		return "bft"
+	default:
+		return fmt.Sprintf("unknown(%d)", int(m))
+	}
+}
+
+// ParseConsistencyMode parses "cft" or "bft" (case-insensitive).
+func ParseConsistencyMode(s string) (ConsistencyMode, error) {
+	switch s {
+	case "", "cft", "CFT":
+		return ConsistencyCFT, nil
+	case "bft", "BFT":
+		return ConsistencyBFT, nil
+	default:
+		return ConsistencyCFT, fmt.Errorf("%w: unknown consistency mode %q", ErrInvalidConfig, s)
+	}
+}
+
+// BFTPolicy parameterizes probabilistic Byzantine fault tolerance for manifest
+// sampling and fail-closed minimum cluster sizing.
+type BFTPolicy struct {
+	// ByzantineProb (f) is the assumed independent probability that a cluster node is faulty,
+	// in (0, 0.5). Defaults to DefaultByzantineProb (0.20) when ConsistencyBFT is selected.
+	ByzantineProb float64
+	// MaxSampleFailureProb (eps_sample) is the user-chosen upper bound on the probability
+	// that a K-node manifest sample contains a faulty majority, in (0, 1).
+	// Defaults to DefaultMaxSampleFailProb (0.02) when ConsistencyBFT is selected.
+	MaxSampleFailureProb float64
+	// MaxPartitionLossProb (eps_part, optional) bounds the union-bound probability across
+	// all P partitions that any partition has zero honest replicas: P * (1 - (1-f)/P)^N <= eps_part.
+	// When 0, N_min is gated solely by N_min >= SampleK.
+	MaxPartitionLossProb float64
+}
+
+// Config configures a BlobDHT Service opened via Open.
+type Config struct {
+	Partitions                    uint64
+	ChunkSize                     uint32
+	MaxChunkBytes                 uint32
+	IngestReplicaFanout           int
+	Consistency                   ConsistencyMode
+	BFT                           BFTPolicy
+	RequireAllPartitionsPopulated bool
+	StreamConcurrency             int
+	PrefetchChunks                int
+	StagingMaxBytes               int64
+	StagingTTL                    time.Duration
+	RPCTimeout                    time.Duration
+	DataPlane                     services.DataPlaneConfig
+	hasDataPlaneCfg               bool
+	SharedDataPlane               *services.DataPlane
+	ServiceOpts                   []services.ServiceOption
+}
+
+// DefaultConfig returns a Config populated with sensible Phase 1 defaults.
+func DefaultConfig() Config {
+	return Config{
+		Partitions:          DefaultPartitions,
+		ChunkSize:           DefaultChunkSize,
+		MaxChunkBytes:       DefaultMaxChunkBytes,
+		IngestReplicaFanout: DefaultIngestFanout,
+		Consistency:         ConsistencyCFT,
+		BFT: BFTPolicy{
+			ByzantineProb:        DefaultByzantineProb,
+			MaxSampleFailureProb: DefaultMaxSampleFailProb,
+		},
+		StreamConcurrency: DefaultStreamConcurrency,
+		PrefetchChunks:    DefaultPrefetchChunks,
+		StagingMaxBytes:   DefaultStagingMaxBytes,
+		StagingTTL:        DefaultStagingTTL,
+		RPCTimeout:        DefaultRPCTimeout,
+	}
+}
+
+func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
+	if c.Partitions == 0 {
+		c.Partitions = DefaultPartitions
+	}
+	if c.ChunkSize == 0 {
+		c.ChunkSize = DefaultChunkSize
+	}
+	if c.MaxChunkBytes == 0 {
+		c.MaxChunkBytes = max(DefaultMaxChunkBytes, c.ChunkSize)
+	}
+	if c.ChunkSize > c.MaxChunkBytes {
+		return 0, 0, fmt.Errorf("%w: chunk_size %d exceeds max_chunk_bytes %d", ErrInvalidConfig, c.ChunkSize, c.MaxChunkBytes)
+	}
+	if c.IngestReplicaFanout <= 0 {
+		c.IngestReplicaFanout = DefaultIngestFanout
+	}
+	if c.StreamConcurrency <= 0 {
+		c.StreamConcurrency = DefaultStreamConcurrency
+	}
+	if c.PrefetchChunks <= 0 {
+		c.PrefetchChunks = DefaultPrefetchChunks
+	}
+	if c.StagingMaxBytes <= 0 {
+		c.StagingMaxBytes = DefaultStagingMaxBytes
+	}
+	if c.StagingTTL <= 0 {
+		c.StagingTTL = DefaultStagingTTL
+	}
+	if c.RPCTimeout <= 0 {
+		c.RPCTimeout = DefaultRPCTimeout
+	}
+	if c.hasDataPlaneCfg && c.SharedDataPlane != nil {
+		return 0, 0, services.ErrConflictingDataPlaneOptions
+	}
+
+	// Always validate/compute BFT parameters when either ConsistencyBFT is default
+	// OR explicit BFTPolicy fields were supplied (so per-request ?consistency=bft overrides work).
+	if c.BFT.ByzantineProb == 0 && c.BFT.MaxSampleFailureProb == 0 {
+		c.BFT.ByzantineProb = DefaultByzantineProb
+		c.BFT.MaxSampleFailureProb = DefaultMaxSampleFailProb
+	} else {
+		if c.BFT.ByzantineProb == 0 {
+			c.BFT.ByzantineProb = DefaultByzantineProb
+		}
+		if c.BFT.MaxSampleFailureProb == 0 {
+			c.BFT.MaxSampleFailureProb = DefaultMaxSampleFailProb
+		}
+	}
+	minN, sampleK, err = ComputeMinClusterSize(
+		c.Partitions,
+		c.BFT.ByzantineProb,
+		c.BFT.MaxSampleFailureProb,
+		c.BFT.MaxPartitionLossProb,
+	)
+	if err != nil {
+		return 0, 0, err
+	}
+	return minN, sampleK, nil
+}
+
+// Option configures a BlobDHT Service opened via Open.
+type Option func(*Config)
+
+func WithConfig(cfg Config) Option {
+	return func(c *Config) {
+		*c = cfg
+		if cfg.DataPlane.GRPCServers != 0 || cfg.DataPlane.ConnsPerServer != 0 || len(cfg.DataPlane.Ports) > 0 {
+			c.hasDataPlaneCfg = true
+		}
+	}
+}
+
+func WithPartitions(p uint64) Option {
+	return func(c *Config) { c.Partitions = p }
+}
+
+func WithChunkSize(bytes uint32) Option {
+	return func(c *Config) { c.ChunkSize = bytes }
+}
+
+func WithMaxChunkBytes(bytes uint32) Option {
+	return func(c *Config) { c.MaxChunkBytes = bytes }
+}
+
+func WithIngestReplicaFanout(n int) Option {
+	return func(c *Config) { c.IngestReplicaFanout = n }
+}
+
+func WithConsistency(mode ConsistencyMode) Option {
+	return func(c *Config) { c.Consistency = mode }
+}
+
+func WithBFTPolicy(policy BFTPolicy) Option {
+	return func(c *Config) { c.BFT = policy }
+}
+
+func WithRequireAllPartitionsPopulated(req bool) Option {
+	return func(c *Config) { c.RequireAllPartitionsPopulated = req }
+}
+
+func WithStreamConcurrency(n int) Option {
+	return func(c *Config) { c.StreamConcurrency = n }
+}
+
+func WithPrefetchChunks(n int) Option {
+	return func(c *Config) { c.PrefetchChunks = n }
+}
+
+func WithStaging(maxBytes int64, ttl time.Duration) Option {
+	return func(c *Config) {
+		c.StagingMaxBytes = maxBytes
+		c.StagingTTL = ttl
+	}
+}
+
+func WithRPCTimeout(d time.Duration) Option {
+	return func(c *Config) { c.RPCTimeout = d }
+}
+
+func WithDataPlane(dpCfg services.DataPlaneConfig) Option {
+	return func(c *Config) {
+		c.DataPlane = dpCfg
+		c.hasDataPlaneCfg = true
+	}
+}
+
+func WithSharedDataPlane(dp *services.DataPlane) Option {
+	return func(c *Config) {
+		c.SharedDataPlane = dp
+	}
+}
+
+func WithServiceOptions(opts ...services.ServiceOption) Option {
+	return func(c *Config) {
+		c.ServiceOpts = append(c.ServiceOpts, opts...)
+	}
+}

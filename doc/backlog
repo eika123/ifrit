@@ -51,6 +51,9 @@
 	    from more than t honest nodes indicate that a node is actively misbehaving/buggy,
 	    the CA revokes its certificate (or issues a CRL update), evicting the node from the network for good
 	    or for a sustained cooldown period.
+	  - Application-Layer Evidence Sources (e.g. `services/blobdht` Phase 3 `PartitionApproval` stamps, see `doc/agent-plans/plan-blobdht-dec1.md`):
+	    - Hard single-incident proofs: conflicting signed `Manifest`s for a write-once `(bucket, key, version)` (equivocation), or a `PartitionApproval` signed for `partition != ExpectedPeerPartition(signer_id)`.
+	    - Rolling availability / malfunction attribution: `Manifest.partition_approvals` permanently records which `signer_id`s attested to holding Partition `p`'s chunks, enabling direct CA/peer `HasChunks` probing of live signers and cross-manifest `signer_id` intersection across unavailable manifests to isolate rubber-stamping cabals or nodes with silently failing storage.
 
 	- State Snapshotter & Deterministic Garbage Collector (Grow-Only Control Stores):
 	  - Currently, `NoteStore` and `AccusationStore` remain grow-only so cumulative XOR fingerprints converge across all honest nodes while `VersionVectorMutable` tracks the active latest epochs (`activeNotes`, `activeAccusations`).

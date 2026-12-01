@@ -11,6 +11,7 @@ import (
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/reconcile"
+	log "github.com/inconshreveable/log15"
 	"google.golang.org/grpc"
 )
 
@@ -188,7 +189,9 @@ func NewEndpoint(host Host, serviceID string, opts ...ServiceOption) (*Endpoint,
 
 	if _, err := host.RegisterService(serviceID, cfg.version, cfg.healthCheck, dataAddrs...); err != nil {
 		if ownsDataPlane && dp != nil {
-			_ = dp.Close()
+			if closeErr := dp.Close(); closeErr != nil {
+				log.Warn("services: rollback data plane close failed", "service", serviceID, "err", closeErr)
+			}
 		}
 		return nil, err
 	}
@@ -338,10 +341,17 @@ func (e *Endpoint) Close() error {
 	for _, fn := range hooks {
 		fn()
 	}
+	var closeErrs []error
 	if e.ownsDataPlane && e.dataPlane != nil {
-		_ = e.dataPlane.Close()
+		if err := e.dataPlane.Close(); err != nil {
+			log.Warn("services: data plane close failed", "service", e.serviceID, "err", err)
+			closeErrs = append(closeErrs, err)
+		}
 	}
-	return e.host.UnregisterService(e.serviceID)
+	if err := e.host.UnregisterService(e.serviceID); err != nil {
+		closeErrs = append(closeErrs, err)
+	}
+	return errors.Join(closeErrs...)
 }
 
 func (e *Endpoint) addCloseHook(fn func()) {
@@ -376,7 +386,9 @@ func Open[T any](
 	}
 	svc, err := attach(host, ep)
 	if err != nil {
-		_ = ep.Close()
+		if closeErr := ep.Close(); closeErr != nil {
+			log.Warn("services: rollback endpoint close failed", "service", serviceID, "err", closeErr)
+		}
 		return zero, err
 	}
 	if ep.ownsDataPlane && ep.dataPlane != nil {
