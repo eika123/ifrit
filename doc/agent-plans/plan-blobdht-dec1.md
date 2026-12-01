@@ -68,7 +68,7 @@ flowchart LR
     DepGC["Infra Dependency A: Coordinated Epoch GC Service (Safe Compaction Across Set-Union Stores)"]
     DepDisk["Infra Dependency B: Disk-Paged / Tiered Reconcilable Store (RAM Digest Index + Cold Disk Segments)"]
     P2["Phase 2: Mutable Objects (Versioned Overwrites, Tombstone Deletes, Multipart Resumable Uploads)"]
-    P3["Phase 3: Auth & Multi-Tenancy (X.509 Bucket Ownership, Signed Manifests, Prefix/Bucket ACLs)"]
+    P3["Phase 3: Auth, Opt-In Partition Availability Certs (2PC Stamps), BAR-B Accountability & Bucket ACLs"]
 
     P0 --> P1
     P1 --> DepGC
@@ -249,8 +249,8 @@ message ChunkFrame {
 #### [NEW] `services/blobdht/partition.go`
 - `ExpectedPeerPartition`, `ChunkPartition`, `PartitionServiceID`, and `ValidPartitionMembers` (anti-spoofing filter).
 
-#### [NEW] `services/blobdht/staging.go`
-- Thread-safe bounded `stagingCache` (`maxBytes`, `ttl`, `Put`, `Get`, `Take`, background sweep).
+#### [NEW] `services/blobdht/staging_cache.go`
+- Thread-safe bounded `stagingCache` (`maxSizeBytes`, `ttl`, `Put`, `Get`, `Take`, background sweep).
 
 #### [NEW] `services/blobdht/stores.go`
 - **Global `manifests` store (`service/<svc>/manifests`):** Uses `ratelessIBLT.NewReconcilableStore[*pb.Manifest]` directly (NOT wrapped in `digestmaps.Item`) so `reconcile.DefaultItemCodec[*pb.Manifest]()` automatically selects `protoPtrCodec` with zero custom codec boilerplate, paired with an $O(1)$ `byKey map[string]*pb.Manifest` secondary index. Validates structural bounds on `Detector`; enforces write-once rule (deterministic lowest-digest tie-break) and triggers `svc.promoteManifestChunks(manifest)` on `Applier`.
@@ -318,10 +318,96 @@ message ChunkFrame {
 
 ---
 
-## Phase 3 Plan — Cryptographic Auth, Bucket Ownership & Signed Manifests
+## Phase 3 Plan — Cryptographic Auth, Opt-In Partition Availability Certificates, BAR-B Accountability & Bucket ACLs
 
-1. **Publisher-Signed Manifests:** Sign `Manifest` with the uploader's Fireflies X.509 certificate (`PublisherId`, `SignatureR`, `SignatureS`), verified against `View` on gossip and read.
-2. **Bucket Ownership & ACL Store (`service/<svc>/buckets`):** Reconciled signed `BucketPolicy` entries enforcing per-bucket writer authorization, plus optional presigned HTTP URLs for external media players.
+### 1. Publisher-Signed Manifests & Two-Layer Digest Separation
+To attach randomized ECDSA signatures (both the publisher's signature and per-partition voter stamps) without breaking deterministic content addressing, client-side `VerifyUploadReceipt`, or `ratelessIBLT` XOR peeling, `Manifest` uses two distinct digests:
+- **`UnsignedManifestDigest(m)` (Content Identity, Signing Target & HTTP `ETag`):**
+  - Deterministically marshals a shallow copy of `m` with `signature = nil` and `partition_approvals = nil` (fields `1..10`: `bucket`, `key`, `version`, `deleted`, `total_size`, `chunk_size`, `content_type`, `created_unix_nano`, `chunk_digests`, `publisher_id`).
+  - Used as:
+    1. The canonical 32-byte digest signed by both the **publisher** and **every partition voter** (avoiding any circularity when voters sign before sibling partitions finish voting).
+    2. The digest returned in `UploadReceipt.ManifestDigest`, HTTP `ETag`, and `GetManifestDigest` (so an external uploading client running `VerifyUploadReceipt` can still recompute the exact 32-byte digest from its own input bytes without knowing randomized ECDSA `(r, s)` nonces).
+- **`hashManifest(m)` (Full-Wire Symbol for `ratelessIBLT`):**
+  - Hashes the **full deterministic wire `Manifest`** (including `signature` and canonically sorted `partition_approvals`) so two distinct wire manifests (e.g., concurrent idempotent uploads carrying different voter subsets) never silently collide or cancel in `ratelessIBLT` sketch cells.
+  - `manifestIndex` indexes logical objects by `(bucket, key, version)` and `UnsignedManifestDigest(m)`, treating identical `UnsignedManifestDigest`s as idempotent while retaining any distinct valid `PartitionApproval` records for auditing.
+
+### 2. Opt-In Two-Phase Partition Availability Certificates (`PartitionApproval`) & Signature Wiring
+In untrusted-gateway deployments (`WithRequirePartitionApprovals(true)`), a malicious gateway/client could otherwise stage valid chunks on Partition 0 while putting nonexistent/garbage chunk digests for Partition 1 into the `Manifest` ("cross-partition half-manifest attack"). Opt-in **Two-Phase Partition Availability Certificates** prevent any manifest from committing until a Byzantine-safe quorum of peers in *every* touched partition attests that its chunks are staged and SHA-256-verified (kept opt-in so trusted intranet/home deployments retain 1-RTT ingest).
+
+#### Wire Schema Extensions (`services/blobdht/proto/blobdht.proto`)
+```protobuf
+message PartitionApproval {
+    uint64 partition = 1; // target partition p in [0, P)
+    bytes  signer_id = 2; // voter's raw 32-byte X.509 SubjectKeyId (peer.Id)
+    Signature sig    = 3; // ECDSA over ("blobdht-approval-v1\x00" || svc || "\x00" || uint64_be(p) || UnsignedManifestDigest)
+}
+
+message Manifest {
+    // ... fields 1..9 unchanged ...
+    bytes publisher_id = 10;                              // raw 32-byte Fireflies peer ID of ingest publisher
+    Signature signature = 11;                             // ECDSA over ("blobdht-manifest-v1\x00" || svc || "\x00" || UnsignedManifestDigest)
+    repeated PartitionApproval partition_approvals = 12;  // canonically sorted by (partition ASC, signer_id ASC)
+}
+
+message ApproveManifestRequest {
+    Manifest manifest = 1; // carries fields 1..11 (publisher-signed, partition_approvals empty)
+}
+
+message ApproveManifestResponse {
+    PartitionApproval approval = 1;
+}
+```
+
+#### Step-by-Step Voter Signature Wiring (Assemble-Then-Gossip)
+```mermaid
+sequenceDiagram
+    participant GW as Ingest Gateway
+    participant P0 as Partition 0 Peers
+    participant P1 as Partition 1 Peers
+    participant Store as Global manifestsStore (ratelessIBLT)
+
+    GW->>P0: 1a. PutChunks (stream Partition-0 chunks into stagingCache)
+    GW->>P1: 1b. PutChunks (stream Partition-1 chunks into stagingCache)
+    Note over GW: 2. Compute D = UnsignedManifestDigest(m)<br/>Sign m.signature over ("blobdht-manifest-v1" || svc || D)
+    par Request per-partition stamps
+        GW->>P0: 3a. ApproveManifest(m)
+        Note over P0: Verify ValidateManifest + m.signature + ACL<br/>Check all Partition-0 digests in stagingCache/chunksIdx<br/>Refresh staging TTL & sign PartitionApproval(p=0, D)
+        P0-->>GW: PartitionApproval(p=0, signer_id, sig)
+    and
+        GW->>P1: 3b. ApproveManifest(m)
+        Note over P1: Verify ValidateManifest + m.signature + ACL<br/>Check all Partition-1 digests in stagingCache/chunksIdx<br/>Refresh staging TTL & sign PartitionApproval(p=1, D)
+        P1-->>GW: PartitionApproval(p=1, signer_id, sig)
+    end
+    Note over GW: 4. Require >= m distinct valid approvals per touched partition<br/>Sort m.partition_approvals by (partition ASC, signer_id ASC)
+    GW->>Store: 5. Single-shot manifestsStore.Add(m) + CommitChunks hints
+```
+
+1. **Publisher Signs First (`m.signature`):** After streaming chunks into target partitions via `PutChunks`, the gateway populates fields `1..10`, computes `D = UnsignedManifestDigest(m)`, and attaches `m.signature` over `"blobdht-manifest-v1\x00" || service_id || "\x00" || D[:]`. Signing *before* requesting stamps lets partition peers reject unauthenticated or ACL-unauthorized `ApproveManifest` requests upfront.
+2. **Partition Voters Inspect Staging & Sign (`ApproveManifest` RPC):** Each contacted peer in Partition $p \in T(m)$ (where $T(m) = \{ \text{ChunkPartition}(d, P) \mid d \in m.\text{chunk\_digests} \}$) verifies `ValidateManifest(m)`, `m.signature` (against `publisher_id`'s X.509 cert), and `selfPartition == p`, confirms that **every** Partition-$p$ chunk of `m` is present in its local `stagingCache` or `chunksIdx`, refreshes those staged entries' TTL so they cannot expire while sibling partitions finish voting, and returns `PartitionApproval{partition: p, signer_id: selfID, sig}` signed over `"blobdht-approval-v1\x00" || service_id || "\x00" || uint64_be(p) || D[:]`.
+3. **Canonical Assembly & Single-Shot `manifestsStore.Add`:** Unstamped or partially stamped manifests **never** enter `manifestsStore` (avoiding $2^P$ intermediate-state bloat in the grow-only `ratelessIBLT` store). Only once the gateway collects $\ge m$ valid approvals for every $p \in T(m)$ (note: a `0`-byte blob has $T(m) = \emptyset$ and needs `0` partition approvals) does it sort `m.partition_approvals` strictly by `(partition ASC, bytes.Compare(signer_id) ASC)`, insert the single completed `Manifest` into `manifestsStore`, and fire `CommitChunks` hints.
+
+#### View-Independent Verification & Binomial Sizing (Option 2)
+- **Why View-Independent Partition Quorums (`Option 2`):** If `manifestsDetector` recomputed a view-dependent committee (`top-c` live peers), a node joining or recovering days later under a churned view could reject valid historical manifests. Instead, `manifestsDetector` accepts **any $m$ distinct valid Partition-$p$ certificates** recorded in Fireflies' grow-only `CertStore`:
+  1. Check `m.partition_approvals` is strictly sorted with unique `(partition, signer_id)` pairs and bounded length.
+  2. For each approval `a`, verify `a.partition` $\in T(m)$, `ExpectedPeerPartition(a.signer_id, service_id, P) == a.partition`, and `cs.Verify(approvalSignBytes, a.sig.R, a.sig.S, certStore.PublicKey(a.signer_id))`.
+  3. Require count $\ge m$ for every touched partition $p \in T(m)$.
+- **Dual Binomial Sizing ($(f, P, N) \to (m, N_{\min})$):**
+  - **Safety against rubber-stamping:** Since CA `SubjectKeyId`s are ungrindable CSPRNG bytes, the total Byzantine count in Partition $p$ is $B_p \sim \text{Binomial}(N, f/P)$. Choosing $m$ such that $P \cdot \sum_{j=m}^{N} \binom{N}{j} (f/P)^j (1 - f/P)^{N-j} \le \varepsilon_{\text{stamp}}$ ensures at least one honest Partition-$p$ peer verified and held the chunks with probability $\ge 1 - \varepsilon_{\text{stamp}}$.
+  - **Liveness & Bootstrap Gate:** Honest count in Partition $p$ is $H_p \sim \text{Binomial}(N, (1-f)/P)$. Generalize `ComputeMinClusterSize` so $P \cdot \sum_{j=0}^{m-1} \binom{N}{j} \left(\frac{1-f}{P}\right)^j \left(1 - \frac{1-f}{P}\right)^{N-j} \le \varepsilon_{\text{part}}$, and require $\ge m$ live valid members per partition in `Readiness()` (failing closed with `ErrServiceBootstrapping` rather than ever shrinking $m$ dynamically).
+
+### 3. Tampering & Malfunction Accountability (Soft BAR-B Integration)
+Because Option 2 embeds explicit `(partition, signer_id, sig)` entries rather than an anonymous counter, every replicated `Manifest` preserves a permanent, non-repudiable ledger of **affirmative (`YES`) votes** (though `NO` votes / abstentions are not recorded on the manifest). This feeds two distinct evidence tiers into the soft BAR-B `EvidenceAccumulator` ([backlog](file:///home/uit-eindride/repos/master-thesis/fireflies/ifrit/doc/backlog#L34-L54)):
+1. **Hard, single-incident cryptographic proofs (third-party / CA verifiable):**
+   - **Write-once equivocation:** Two publisher-signed (or voter-signed) manifests with distinct `UnsignedManifestDigest`s for the same write-once `(bucket, key, version)` form a self-contained proof of tampering/equivocation.
+   - **Wrong-partition stamp:** Any signed `PartitionApproval` where `ExpectedPeerPartition(signer_id, svc, P) != partition` is standalone proof of a malfunctioning or malicious peer.
+   - *(Pairwise corrupt chunk delivery:* serving `SHA-256(data) != digest` over mTLS `StreamChunks` immediately identifies the sender to the reader for local scoring / `AccusePeer`, whereas third-party CA proof of corrupt chunk delivery would require signed chunk frames.)
+2. **Statistical & direct-probe BAR-B attribution (catching rubber-stamping & flaky storage):**
+   - A *single* unavailable-chunk incident cannot cryptographically distinguish colluding rubber-stampers from simultaneous post-sign crashes before `ratelessIBLT` gossip completes.
+   - **Direct auditor / CA probing:** Peers or the periodic CA auditor can take `Manifest.partition_approvals` and directly probe live signers `s_1..s_m` via `HasChunks` / `StreamChunks`; a live node that signed `PartitionApproval(M)` yet reports `Found: false` prior to Epoch GC is caught red-handed either rubber-stamping or running broken storage.
+   - **Cross-manifest `signer_id` intersection:** Because a Byzantine cabal `{b_1, ..., b_m}` (or a node with silently failing RAM/disk) must attach its `signer_id` to *every* phantom manifest it approves, intersecting `signer_id` sets across unavailable manifests over a rolling window isolates the offending nodes for `AccusePeer` and CA certificate revocation.
+
+### 4. Bucket Ownership & ACL Store (`service/<svc>/buckets`)
+- Reconciled signed `BucketPolicy` entries enforcing per-bucket writer authorization (checked by both `manifestsDetector` and `ApproveManifest` voters), plus optional presigned HTTP URLs for external media players.
 
 ---
 
@@ -339,7 +425,7 @@ go vet ./... && go build ./... && go test -race -count=1 -timeout 120s ./service
 ```
 1. **Probabilistic Quorum, Cluster Sizing & Bootstrap Gate (`quorum_test.go`):** Exact `ByzantineMajorityProb`, `ComputeMinSampleK` sweeps, `ComputeMinClusterSize`, and verifying `Put` / `ResolveManifest` / HTTP `PUT`/`GET` return `ErrServiceBootstrapping` (`503`) while `liveN < N_min` (with `GET /_health` returning `503`), then transition smoothly to `200 OK` / `Ready() == true` once joining nodes reach $N_{\min}$.
 2. **Partitioning & Anti-Spoofing (`partition_test.go`):** Deterministic hashing and rejection of `ServiceNote` partition spoofing.
-3. **Bounded TTL Staging & Orphan Expiry (`staging_test.go`):** Hash check, byte cap, atomic `Take` promotion, and crash/abort TTL cleanup with zero `ratelessIBLT` orphans.
+3. **Bounded TTL Staging & Orphan Expiry (`staging_cache_test.go`):** Hash check, byte cap, atomic `Take` promotion, and crash/abort TTL cleanup with zero `ratelessIBLT` orphans.
 4. **Multi-Partition Ingest, DataPlane Store Reconciliation & `(S=2, C=2)` Streaming (`blobdht_test.go`):** Strict intra-partition chunk isolation, zero chunk RPCs or chunk reconciliations on the Fireflies control server, and byte-identical streaming.
 5. **Fault-Injection, Byzantine Gateway Equivocation & Read Resilience (`fault_test.go`):**
    - Gateway receipt byte-range / digest tampering caught by `VerifyUploadReceipt`.
