@@ -11,6 +11,7 @@ import (
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/reconcile/naive"
+	reconpb "github.com/eika123/ifrit/reconcile/proto"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
 )
 
@@ -22,6 +23,7 @@ type storeConfig[T any] struct {
 	applier      reconcile.ItemApplier[T]
 	negotiator   reconcile.Negotiator
 	registry     *reconcile.Registry
+	connProvider reconcile.ConnProvider
 	maxItemBytes int64
 	timeout      time.Duration
 }
@@ -75,6 +77,15 @@ func WithStoreMaxItemBytes[T any](n int64) StoreOption[T] {
 func WithStoreTimeout[T any](d time.Duration) StoreOption[T] {
 	return func(c *storeConfig[T]) {
 		c.timeout = d
+	}
+}
+
+// WithStoreConnProvider overrides the outbound reconcile.ConnProvider used for
+// store reconciliation. By default AttachStore uses ep.ConnProvider() (which routes
+// over ep's DataPlane when configured, or host's Fireflies connection otherwise).
+func WithStoreConnProvider[T any](cp reconcile.ConnProvider) StoreOption[T] {
+	return func(c *storeConfig[T]) {
+		c.connProvider = cp
 	}
 }
 
@@ -135,12 +146,17 @@ func AttachStore[T any](
 		cfg.registry = reg
 	}
 
+	connProvider := cfg.connProvider
+	if connProvider == nil {
+		connProvider = ep.ConnProvider()
+	}
+
 	muxStoreID := serviceStorePrefix + ep.ID() + "/" + storeName
 	eng, err := reconcile.NewEngine(store, reconcile.Config[T]{
 		Negotiator:   cfg.negotiator,
 		Registry:     cfg.registry,
 		Codec:        cfg.codec,
-		ConnProvider: ep.host.ConnProvider(),
+		ConnProvider: connProvider,
 		Auth:         ep.host.PeerAuthenticator(),
 		Detector:     cfg.detector,
 		Applier:      cfg.applier,
@@ -151,7 +167,37 @@ func AttachStore[T any](
 	if err != nil {
 		return err
 	}
-	return ep.RegisterStoreReconciler(storeName, eng, storeFingerprintFn(store))
+
+	var dpMux *reconcile.Mux
+	if dp := ep.DataPlane(); dp != nil && len(dp.Addrs()) > 0 {
+		inst, err := dp.EnsureGRPCService(&reconpb.ReconcileService_ServiceDesc, func() (any, error) {
+			return reconcile.NewMux(), nil
+		})
+		if err != nil {
+			return fmt.Errorf("services: mount reconcile mux on data plane: %w", err)
+		}
+		mux, ok := inst.(*reconcile.Mux)
+		if !ok {
+			return fmt.Errorf("services: unexpected reconcile mux type %T on data plane", inst)
+		}
+		if err := mux.ReplaceStore(muxStoreID, eng); err != nil {
+			return fmt.Errorf("services: bind store %q on data plane mux: %w", muxStoreID, err)
+		}
+		dpMux = mux
+	}
+
+	if err := ep.RegisterStoreReconciler(storeName, eng, storeFingerprintFn(store)); err != nil {
+		if dpMux != nil {
+			dpMux.UnregisterStore(muxStoreID)
+		}
+		return err
+	}
+	if dpMux != nil {
+		ep.addCloseHook(func() {
+			dpMux.UnregisterStore(muxStoreID)
+		})
+	}
+	return nil
 }
 
 func storeFingerprintFn[T any](store digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) func() []byte {

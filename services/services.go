@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"slices"
+	"sync"
 
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
@@ -143,6 +144,9 @@ type Endpoint struct {
 	serviceID     string
 	dataPlane     *DataPlane
 	ownsDataPlane bool
+
+	closeMu sync.Mutex
+	onClose []func()
 }
 
 // NewEndpoint announces serviceID on host, initializing its deterministic RingSuperOverlay
@@ -323,13 +327,30 @@ func (e *Endpoint) RegisterStoreReconciler(storeName string, rec reconcile.Store
 	return e.host.RegisterServiceStoreReconciler(e.serviceID, storeName, rec, fpFn)
 }
 
-// Close stops any privately owned DataPlane, detaches this service's store reconcilers
-// and super-overlay, and publishes an updated ServiceNote epoch without this service.
+// Close detaches any DataPlane-mounted store handlers, stops any privately owned DataPlane,
+// detaches this service's store reconcilers and super-overlay, and publishes an updated
+// ServiceNote epoch without this service.
 func (e *Endpoint) Close() error {
+	e.closeMu.Lock()
+	hooks := e.onClose
+	e.onClose = nil
+	e.closeMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
 	if e.ownsDataPlane && e.dataPlane != nil {
 		_ = e.dataPlane.Close()
 	}
 	return e.host.UnregisterService(e.serviceID)
+}
+
+func (e *Endpoint) addCloseHook(fn func()) {
+	if e == nil || fn == nil {
+		return
+	}
+	e.closeMu.Lock()
+	e.onClose = append(e.onClose, fn)
+	e.closeMu.Unlock()
 }
 
 // Open announces serviceID on host (creating an *Endpoint) and binds a service
