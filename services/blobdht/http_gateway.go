@@ -36,7 +36,7 @@ func (s *Service) ServeListener(lis net.Listener) error {
 //   - GET /                                       -> list buckets (JSON or simple HTML index)
 //   - GET /{bucket}[?prefix=...]                  -> list objects in bucket (JSON or HTML media player index)
 //   - PUT /{bucket}/{key...}                      -> streaming upload returning UploadReceipt JSON + ETag
-//   - HEAD /{bucket}/{key...}[?consistency=&local=1] -> ETag, Content-Length, Content-Type, Accept-Ranges
+//   - HEAD /{bucket}/{key...}[?fault_mode=&local=1] -> ETag, Content-Length, Content-Type, Accept-Ranges
 //   - GET /{bucket}/{key...}[?manifest=1&local=1] -> UploadReceipt JSON or streamed blob with RFC 9110 Range 206
 func (s *Service) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,13 +181,13 @@ func (s *Service) handleGetOrHeadObject(w http.ResponseWriter, r *http.Request, 
 	if q.Get("local") == "1" || q.Get("local") == "true" {
 		readOpt.LocalOnly = true
 	}
-	if cs := q.Get("consistency"); cs != "" {
-		mode, err := ParseConsistencyMode(cs)
+	if fm := q.Get("fault_mode"); fm != "" {
+		mode, err := ParseFaultToleranceMode(fm)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		readOpt.Consistency = &mode
+		readOpt.FaultTolerance = &mode
 	}
 
 	manifest, digest, err := s.ResolveManifest(r.Context(), bucket, key, readOpt)

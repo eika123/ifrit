@@ -142,7 +142,7 @@ func TestBootstrapReadinessGate_FailsClosedUntilMinClusterSizeReached(t *testing
 	bftOpts := []blobdht.Option{
 		blobdht.WithPartitions(1),
 		blobdht.WithChunkSize(16 * 1024),
-		blobdht.WithConsistency(blobdht.ConsistencyBFT),
+		blobdht.WithFaultTolerance(blobdht.FaultToleranceBFT),
 		blobdht.WithBFTPolicy(blobdht.BFTPolicy{
 			ByzantineProb:        0.20,
 			MaxSampleFailureProb: 0.12,

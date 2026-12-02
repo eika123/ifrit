@@ -136,7 +136,7 @@ func TestFault_ByzantineGatewayBlackholeEquivocationAndChunkWithholding(t *testi
 		s, err := Open(c, "gw-fault",
 			WithPartitions(1),
 			WithChunkSize(16*1024),
-			WithConsistency(ConsistencyBFT),
+			WithFaultTolerance(FaultToleranceBFT),
 			WithBFTPolicy(BFTPolicy{ByzantineProb: 0.20, MaxSampleFailureProb: 0.12}),
 			WithDataPlane(services.DataPlaneConfig{GRPCServers: 1, ConnsPerServer: 1}),
 		)
@@ -242,7 +242,7 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 		s, err := Open(c, "read-fault",
 			WithPartitions(1),
 			WithChunkSize(16*1024),
-			WithConsistency(ConsistencyBFT),
+			WithFaultTolerance(FaultToleranceBFT),
 			WithBFTPolicy(BFTPolicy{ByzantineProb: 0.20, MaxSampleFailureProb: 0.12}),
 			WithDataPlane(services.DataPlaneConfig{GRPCServers: 1, ConnsPerServer: 1}),
 		)

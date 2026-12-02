@@ -22,8 +22,8 @@ var (
 
 // ReadOptions overrides per-request manifest resolution behavior.
 type ReadOptions struct {
-	// Consistency overrides the service's default ConsistencyMode when non-nil.
-	Consistency *ConsistencyMode
+	// FaultTolerance overrides the service's default FaultToleranceMode when non-nil.
+	FaultTolerance *FaultToleranceMode
 	// LocalOnly bypasses remote sampling and reads solely from this node's local manifest
 	// store (used by HTTP ?local=1 when an external client performs its own multi-node K-sampling).
 	LocalOnly bool
@@ -31,8 +31,8 @@ type ReadOptions struct {
 
 // ResolveManifest looks up the Manifest for bucket/key using either:
 //   - LocalOnly: direct local store lookup (for external HTTP K-sampling),
-//   - ConsistencyCFT (K=1): 0-RTT local fast-path with 1-peer remote fallback, or
-//   - ConsistencyBFT (K=SampleK): fail-closed bootstrap check -> Phase 1 parallel
+//   - FaultToleranceCFT (K=1): 0-RTT local fast-path with 1-peer remote fallback, or
+//   - FaultToleranceBFT (K=SampleK): fail-closed bootstrap check -> Phase 1 parallel
 //     GetManifestDigest across K random distinct members -> Phase 2 0-RTT local match
 //     or verified preimage walk across voters V(D*).
 func (s *Service) ResolveManifest(
@@ -61,15 +61,15 @@ func (s *Service) ResolveManifest(
 		return m, d, nil
 	}
 
-	mode := s.cfg.Consistency
-	if opt.Consistency != nil {
-		mode = *opt.Consistency
+	mode := s.cfg.FaultTolerance
+	if opt.FaultTolerance != nil {
+		mode = *opt.FaultTolerance
 	}
 	if err := s.checkReady(mode); err != nil {
 		return nil, digestmaps.Digest{}, err
 	}
 
-	if mode == ConsistencyCFT {
+	if mode == FaultToleranceCFT {
 		return s.resolveManifestCFT(ctx, bucket, key)
 	}
 	return s.resolveManifestBFT(ctx, bucket, key)

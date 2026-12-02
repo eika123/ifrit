@@ -25,7 +25,7 @@ func main() {
 		grpcServers    = flag.Int("grpc-servers", 2, "dedicated data-plane gRPC servers per node (S)")
 		connsPerServer = flag.Int("conns-per-server", 2, "parallel TCP/HTTP2 connections per remote server (C)")
 		chunkSize      = flag.Uint("chunk-size", uint(blobdht.DefaultChunkSize), "chunk size in bytes (default 1 MiB)")
-		consistency    = flag.String("consistency", "cft", "default consistency mode: cft or bft")
+		faultMode      = flag.String("fault-mode", "cft", "default fault tolerance mode: cft or bft")
 		byzProb        = flag.Float64("byz-prob", blobdht.DefaultByzantineProb, "assumed per-node Byzantine probability f")
 		maxFailProb    = flag.Float64("max-fail-prob", blobdht.DefaultMaxSampleFailProb, "max tolerated BFT sample-majority failure probability")
 		httpBasePort   = flag.Int("http-base-port", 8080, "starting HTTP gateway port (node i listens on base+i)")
@@ -33,9 +33,9 @@ func main() {
 	)
 	flag.Parse()
 
-	mode, err := blobdht.ParseConsistencyMode(*consistency)
+	mode, err := blobdht.ParseFaultToleranceMode(*faultMode)
 	if err != nil {
-		log.Fatalf("invalid -consistency: %v", err)
+		log.Fatalf("invalid -fault-mode: %v", err)
 	}
 
 	caDir, err := os.MkdirTemp("", "ifrit-blobdht-ca-*")
@@ -119,7 +119,7 @@ func main() {
 		svc, err := blobdht.Open(c, *serviceID,
 			blobdht.WithPartitions(*partitions),
 			blobdht.WithChunkSize(uint32(*chunkSize)),
-			blobdht.WithConsistency(mode),
+			blobdht.WithFaultTolerance(mode),
 			blobdht.WithBFTPolicy(blobdht.BFTPolicy{
 				ByzantineProb:        *byzProb,
 				MaxSampleFailureProb: *maxFailProb,

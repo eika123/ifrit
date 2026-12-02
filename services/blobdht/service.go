@@ -26,14 +26,14 @@ var (
 
 // ReadinessStatus describes the node's current cluster bootstrap readiness.
 type ReadinessStatus struct {
-	Ready               bool            `json:"ready"`
-	Mode                ConsistencyMode `json:"mode"`
-	LiveMembers         int             `json:"live_members"`
-	MinMembers          int             `json:"min_members"`
-	SampleK             int             `json:"sample_k"`
-	PopulatedPartitions int             `json:"populated_partitions"`
-	TotalPartitions     uint64          `json:"total_partitions"`
-	SelfPartition       uint64          `json:"self_partition"`
+	Ready               bool               `json:"ready"`
+	Mode                FaultToleranceMode `json:"mode"`
+	LiveMembers         int                `json:"live_members"`
+	MinMembers          int                `json:"min_members"`
+	SampleK             int                `json:"sample_k"`
+	PopulatedPartitions int                `json:"populated_partitions"`
+	TotalPartitions     uint64             `json:"total_partitions"`
+	SelfPartition       uint64             `json:"self_partition"`
 }
 
 // Service is a partitioned, fault-tolerant S3-style streaming blob store running
@@ -281,16 +281,16 @@ func (s *Service) getLocalCommittedChunk(digest digestmaps.Digest) ([]byte, bool
 	return slices.Clone(chunk.GetData()), true
 }
 
-// Readiness evaluates the node's live bootstrap readiness against its configured ConsistencyMode.
+// Readiness evaluates the node's live bootstrap readiness against its configured FaultToleranceMode.
 func (s *Service) Readiness() ReadinessStatus {
-	return s.readinessForMode(s.cfg.Consistency)
+	return s.readinessForMode(s.cfg.FaultTolerance)
 }
 
-func (s *Service) readinessForMode(mode ConsistencyMode) ReadinessStatus {
+func (s *Service) readinessForMode(mode FaultToleranceMode) ReadinessStatus {
 	liveMembers := len(s.globalEp.LiveMembers()) + 1 // remote live members + self
 	minMembers := 1
 	sampleK := 1
-	if mode == ConsistencyBFT {
+	if mode == FaultToleranceBFT {
 		minMembers = s.minClusterN
 		sampleK = s.sampleK
 	}
@@ -343,7 +343,7 @@ func (s *Service) WaitReady(ctx context.Context) error {
 	}
 }
 
-func (s *Service) checkReady(mode ConsistencyMode) error {
+func (s *Service) checkReady(mode FaultToleranceMode) error {
 	st := s.readinessForMode(mode)
 	if !st.Ready {
 		return fmt.Errorf("%w: mode=%s live_members=%d/%d populated_partitions=%d/%d",

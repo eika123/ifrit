@@ -12,7 +12,7 @@ const (
 	DefaultPartitions         uint64        = 4
 	DefaultChunkSize          uint32        = 1 * 1024 * 1024 // 1 MiB (safely below grpc-go's 4 MiB default)
 	DefaultMaxChunkBytes      uint32        = 2 * 1024 * 1024 // 2 MiB hard per-chunk ceiling
-	DefaultIngestFanout       int           = 2
+	DefaultIngestFanout       int           = 2               // target partition replicas that must synchronously stage each chunk during Put
 	DefaultStreamConcurrency  int           = 8
 	DefaultPrefetchChunks     int           = 16
 	DefaultStagingMaxBytes    int64         = 128 * 1024 * 1024 // 128 MiB
@@ -27,40 +27,40 @@ var (
 	ErrInvalidConfig = errors.New("blobdht: invalid configuration")
 )
 
-// ConsistencyMode controls whether manifest reads and post-write verifications use
+// FaultToleranceMode controls whether manifest reads and bootstrap readiness use
 // crash-fault-tolerant single-peer lookup or probabilistic Byzantine K-sampling.
-type ConsistencyMode int
+type FaultToleranceMode int
 
 const (
-	// ConsistencyCFT uses K=1 manifest lookup (local fast-path or 1 live peer)
+	// FaultToleranceCFT uses K=1 manifest lookup (local fast-path or 1 live peer)
 	// paired with SHA-256 self-verifying chunk streaming and replica failover.
-	ConsistencyCFT ConsistencyMode = iota
-	// ConsistencyBFT uses digests-first K-peer manifest sampling derived from
+	FaultToleranceCFT FaultToleranceMode = iota
+	// FaultToleranceBFT uses digests-first K-peer manifest sampling derived from
 	// BFTPolicy (ByzantineProb, MaxSampleFailureProb, optional MaxPartitionLossProb),
 	// failing closed during cluster bootstrap while live membership < N_min.
-	ConsistencyBFT
+	FaultToleranceBFT
 )
 
-func (m ConsistencyMode) String() string {
+func (m FaultToleranceMode) String() string {
 	switch m {
-	case ConsistencyCFT:
+	case FaultToleranceCFT:
 		return "cft"
-	case ConsistencyBFT:
+	case FaultToleranceBFT:
 		return "bft"
 	default:
 		return fmt.Sprintf("unknown(%d)", int(m))
 	}
 }
 
-// ParseConsistencyMode parses "cft" or "bft" (case-insensitive).
-func ParseConsistencyMode(s string) (ConsistencyMode, error) {
+// ParseFaultToleranceMode parses "cft" or "bft" (case-insensitive).
+func ParseFaultToleranceMode(s string) (FaultToleranceMode, error) {
 	switch s {
 	case "", "cft", "CFT":
-		return ConsistencyCFT, nil
+		return FaultToleranceCFT, nil
 	case "bft", "BFT":
-		return ConsistencyBFT, nil
+		return FaultToleranceBFT, nil
 	default:
-		return ConsistencyCFT, fmt.Errorf("%w: unknown consistency mode %q", ErrInvalidConfig, s)
+		return FaultToleranceCFT, fmt.Errorf("%w: unknown fault tolerance mode %q", ErrInvalidConfig, s)
 	}
 }
 
@@ -68,11 +68,11 @@ func ParseConsistencyMode(s string) (ConsistencyMode, error) {
 // sampling and fail-closed minimum cluster sizing.
 type BFTPolicy struct {
 	// ByzantineProb (f) is the assumed independent probability that a cluster node is faulty,
-	// in (0, 0.5). Defaults to DefaultByzantineProb (0.20) when ConsistencyBFT is selected.
+	// in (0, 0.5). Defaults to DefaultByzantineProb (0.20) when FaultToleranceBFT is selected.
 	ByzantineProb float64
 	// MaxSampleFailureProb (eps_sample) is the user-chosen upper bound on the probability
 	// that a K-node manifest sample contains a faulty majority, in (0, 1).
-	// Defaults to DefaultMaxSampleFailProb (0.02) when ConsistencyBFT is selected.
+	// Defaults to DefaultMaxSampleFailProb (0.02) when FaultToleranceBFT is selected.
 	MaxSampleFailureProb float64
 	// MaxPartitionLossProb (eps_part, optional) bounds the union-bound probability across
 	// all P partitions that any partition has zero honest replicas: P * (1 - (1-f)/P)^N <= eps_part.
@@ -86,7 +86,7 @@ type Config struct {
 	ChunkSize                     uint32
 	MaxChunkBytes                 uint32
 	IngestReplicaFanout           int
-	Consistency                   ConsistencyMode
+	FaultTolerance                FaultToleranceMode
 	BFT                           BFTPolicy
 	RequireAllPartitionsPopulated bool
 	StreamConcurrency             int
@@ -107,7 +107,7 @@ func DefaultConfig() Config {
 		ChunkSize:           DefaultChunkSize,
 		MaxChunkBytes:       DefaultMaxChunkBytes,
 		IngestReplicaFanout: DefaultIngestFanout,
-		Consistency:         ConsistencyCFT,
+		FaultTolerance:      FaultToleranceCFT,
 		BFT: BFTPolicy{
 			ByzantineProb:        DefaultByzantineProb,
 			MaxSampleFailureProb: DefaultMaxSampleFailProb,
@@ -155,8 +155,8 @@ func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
 		return 0, 0, services.ErrConflictingDataPlaneOptions
 	}
 
-	// Always validate/compute BFT parameters when either ConsistencyBFT is default
-	// OR explicit BFTPolicy fields were supplied (so per-request ?consistency=bft overrides work).
+	// Always validate/compute BFT parameters when either FaultToleranceBFT is default
+	// OR explicit BFTPolicy fields were supplied (so per-request ?fault_mode=bft overrides work).
 	if c.BFT.ByzantineProb == 0 && c.BFT.MaxSampleFailureProb == 0 {
 		c.BFT.ByzantineProb = DefaultByzantineProb
 		c.BFT.MaxSampleFailureProb = DefaultMaxSampleFailProb
@@ -208,8 +208,8 @@ func WithIngestReplicaFanout(n int) Option {
 	return func(c *Config) { c.IngestReplicaFanout = n }
 }
 
-func WithConsistency(mode ConsistencyMode) Option {
-	return func(c *Config) { c.Consistency = mode }
+func WithFaultTolerance(mode FaultToleranceMode) Option {
+	return func(c *Config) { c.FaultTolerance = mode }
 }
 
 func WithBFTPolicy(policy BFTPolicy) Option {

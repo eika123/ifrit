@@ -134,10 +134,10 @@ clean-libpod:
 clean-ca-data:
     rm -rf ifrit-cad
 
-# Clean compiled binaries (ca, gossipContentExample, streamingExample, messagesExample, dht)
+# Clean compiled binaries (ca, gossipContentExample, streamingExample, messagesExample, dht, blobdht)
 [group('cleaning')]
 clean-bin:
-    rm -f ca gossipContentExample streamingExample messagesExample dht examples/dht/dht
+    rm -f ca gossipContentExample streamingExample messagesExample dht examples/dht/dht blobdht examples/blobdht/blobdht
 
 # Clean local log files (logfile)
 [group('cleaning')]

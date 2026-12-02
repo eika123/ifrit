@@ -111,7 +111,7 @@ func (s *Service) Put(
 	if r == nil {
 		return nil, false, errors.New("blobdht: reader cannot be nil")
 	}
-	if err := s.checkReady(s.cfg.Consistency); err != nil {
+	if err := s.checkReady(s.cfg.FaultTolerance); err != nil {
 		return nil, false, err
 	}
 	if contentType == "" {
