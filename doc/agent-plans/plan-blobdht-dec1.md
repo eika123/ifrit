@@ -434,6 +434,34 @@ go vet ./... && go build ./... && go test -race -count=1 -timeout 120s ./service
    - Byzantine chunk bit-flipping failover (`SHA-256` mismatch) and digests-first $K$-sample read with Phase 2 liar fallback across $V(D^*)$.
 6. **HTTP Gateway, `HTTPClient` Verification & RFC 9110 `Range` Playback (`http_gateway_test.go`):** End-to-end `HTTPClient` upload + receipt verification + multi-gateway `HEAD ?local=1` $K$-peer check, `206 Partial Content` MP4 tail & cross-chunk seeking, `409 Conflict`, `GET /_health`, and bucket/prefix listing.
 
+### Phase 2 Automated Verification (Mutable Objects, Tombstones & Multipart)
+1. **Versioned Overwrites & Tombstones (`versioning_test.go`):** Concurrent `PUT` version ordering, deterministic `(bucketKey, version)` tie-breaking, `DELETE` tombstone propagation, and Coordinated Epoch GC compaction without set-union resurrection or `ratelessIBLT` fingerprint divergence.
+2. **Multipart Resumable Uploads (`multipart_test.go`):** Session resumption across interrupted streams via `HasChunks` + `stagingCache` promotion.
+
+### Phase 3 Automated Verification (Auth, Partition Availability Certs & BAR-B Accountability)
+1. **Two-Layer Digest & Voter Signature Wiring (`approval_signing_test.go`):**
+   - Verify `UnsignedManifestDigest(m)` stays invariant across randomized ECDSA `(r, s)` re-signings and distinct `PartitionApproval` voter subsets so `VerifyUploadReceipt` and HTTP `ETag` remain deterministic for external clients.
+   - Verify `hashManifest(m)` distinguishes distinct wire approval sets in `ratelessIBLT` without silent sketch-cell cancellation while `manifestIndex` treats identical `UnsignedManifestDigest`s as idempotent and retains distinct valid voter sets.
+   - Verify `0`-byte objects ($T(m) = \emptyset$) commit with only a valid publisher signature (`0` partition approvals required).
+2. **Generalized Binomial Quorum Sizing & Fail-Closed Partition Readiness (`quorum_approval_test.go`):**
+   - Exact binomial bounds for rubber-stamp safety ($P \cdot \Pr[B_p \ge m] \le \varepsilon_{\text{stamp}}$) and honest-quorum liveness ($P \cdot \Pr[H_p < m] \le \varepsilon_{\text{part}}$).
+   - Verify `Readiness()` and `Put` fail closed with `ErrServiceBootstrapping` (`503`) whenever any partition has fewer than $m$ live valid members, asserting $m$ is never dynamically shrunk when $n_p < m$.
+3. **Cross-Partition Half-Manifest Attack & Assemble-Then-Gossip (`half_manifest_fault_test.go`):**
+   - **Half-manifest injection blocked:** Malicious gateway/client stages valid chunks on Partition 0 and fabricates nonexistent chunk digests for Partition 1; verify honest Partition 1 peers refuse `ApproveManifest`, `manifestsDetector` rejects unstamped/half-stamped manifests (`< m` Partition-1 stamps), and Partition 0 staged chunks expire via TTL with zero committed `ratelessIBLT` orphans.
+   - **Zero intermediate `ratelessIBLT` bloat & TTL pinning:** Assert `manifestsStore` grows by exactly `1` item per committed multi-partition upload (no partially stamped intermediate manifests enter gossip), and `ApproveManifest` refreshes staged chunk TTLs so slower sibling partitions do not cause premature expiry.
+   - **Unauthenticated / unauthorized stamp DoS blocked:** Verify `ApproveManifest` rejects requests with missing/forged `publisher_id` signatures or unauthorized `BucketPolicy` writers before pinning staging TTLs or signing.
+4. **View-Independent Historical Sync Under Churn (`approval_churn_test.go`):**
+   - Commit stamped manifests, then churn membership (stop original Partition-$p$ voters and join new peers); verify late-joining / recovering nodes still validate historical manifests via Fireflies `CertStore` (`>= m` distinct valid Partition-$p$ certs) with zero false rejections.
+   - Verify duplicate `(partition, signer_id)` pairs, non-canonical ordering, and forged voter signatures are rejected by `manifestsDetector`.
+5. **BAR-B Tampering & Malfunction Evidence Gathering (`accountability_fault_test.go`):**
+   - **Hard single-incident proofs (third-party / CA verifiable):**
+     - *Write-once equivocation:* Publisher or voter signs two distinct `UnsignedManifestDigest`s for `(bucket, key, version=1)`; verify `EvidenceAccumulator` records a self-verifying `(Manifest_1, Manifest_2)` proof bundle.
+     - *Wrong-partition stamp:* Malicious Partition-0 peer signs a `PartitionApproval` claiming `partition = 1`; verify `manifestsDetector` rejects the manifest and captures the standalone `(PartitionApproval, X.509 cert)` violation.
+     - *Pairwise corrupt chunk delivery:* Peer serving `SHA-256(data) != digest` over mTLS `StreamChunks` triggers local misbehavior scoring / `AccusePeer` while `OpenRangeReader` fails over cleanly.
+   - **Statistical & direct-probe BAR-B attribution (rubber-stamping & flaky storage):**
+     - *Direct live-signer probing:* Colluding cabal `{b_1, ..., b_m}` rubber-stamps a phantom manifest (or a faulty node silently drops committed chunks before Epoch GC); verify peer/CA auditor probing `Manifest.partition_approvals` via `HasChunks` flags live signers returning `Found: false`.
+     - *Rolling cross-manifest intersection:* Inject multiple phantom manifests stamped by `{b_1, ..., b_m}` alongside isolated benign crashes among honest stampers; verify rolling-window `signer_id` strike intersection isolates `{b_1, ..., b_m}` above the CA revocation threshold with zero false evictions of honest peers.
+
 ### Manual Verification
 1. Launch a local cluster via `go run ./examples/blobdht` (observing `GET /_health` flip from `503` while nodes boot to `200` once ready) and upload a media file.
 2. Open `http://127.0.0.1:8081/user1-bucket/movies/sample.mp4` in **VLC** or a browser `<video>` player and scrub across the timeline to verify `206 Partial Content` streaming across partitions.

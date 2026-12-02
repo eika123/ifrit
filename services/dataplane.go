@@ -258,9 +258,11 @@ func (dp *DataPlane) RegisterGRPCService(desc *grpc.ServiceDesc, impl any) error
 	return nil
 }
 
-// EnsureGRPCService returns the cached implementation for desc.ServiceName if already
-// mounted on this DataPlane; otherwise invokes factory() and mounts it before Start().
-// When S == 0, delegates to host.EnsureGRPCService.
+// EnsureGRPCService returns the cached singleton implementation for desc.ServiceName if
+// already mounted on this DataPlane; otherwise invokes factory() and mounts it on all S
+// dedicated servers before Start(). Callers use this to share a single metadata-routing
+// multiplexer (such as reconcile.Mux or a service-specific RPC mux) across multiple
+// stores or logical serviceIDs. When S == 0, delegates to host.EnsureGRPCService.
 func (dp *DataPlane) EnsureGRPCService(desc *grpc.ServiceDesc, factory func() (any, error)) (any, error) {
 	if desc == nil {
 		return nil, errors.New("services: gRPC service descriptor cannot be nil")

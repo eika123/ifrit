@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/digestmaps"
@@ -20,42 +19,6 @@ var (
 	ErrInvalidBucket = errors.New("blobdht: invalid bucket name (must match [a-z0-9._-]{1,63})")
 	ErrInvalidKey    = errors.New("blobdht: invalid object key")
 )
-
-// ValidateBucket checks that bucket is a valid S3-like identifier matching [a-z0-9._-]{1,63}.
-func ValidateBucket(bucket string) error {
-	if len(bucket) == 0 || len(bucket) > MaxBucketLength {
-		return fmt.Errorf("%w: %q", ErrInvalidBucket, bucket)
-	}
-	for i := range len(bucket) {
-		c := bucket[i]
-		valid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
-		if !valid {
-			return fmt.Errorf("%w: %q", ErrInvalidBucket, bucket)
-		}
-	}
-	return nil
-}
-
-// ValidateObjectKey checks that key is a clean, relative logical object path
-// (e.g. "movies/james-bond.mp4") without control chars, leading/trailing '/', empty
-// segments, or '..' traversal segments.
-func ValidateObjectKey(key string) error {
-	if len(key) == 0 || len(key) > MaxKeyLength {
-		return fmt.Errorf("%w: length %d", ErrInvalidKey, len(key))
-	}
-	if strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
-		return fmt.Errorf("%w: leading or trailing slash in %q", ErrInvalidKey, key)
-	}
-	if strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return fmt.Errorf("%w: control character in %q", ErrInvalidKey, key)
-	}
-	for seg := range strings.SplitSeq(key, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("%w: invalid path segment %q in %q", ErrInvalidKey, seg, key)
-		}
-	}
-	return nil
-}
 
 // ObjectPath returns the canonical flat manifest store key "<bucket>/<key>".
 func ObjectPath(bucket, key string) string {

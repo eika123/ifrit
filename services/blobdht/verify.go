@@ -295,7 +295,7 @@ func (s *Service) verifyChunksPresentInPartitions(
 		// Check local if self is in this partition and is not the untrusted ingest gateway.
 		if part == s.selfPartition && !isIngestPeer(selfID) {
 			for i, d := range digests {
-				if s.chunksIdx.Has(d) || s.staging.Has(d) {
+				if s.HasLocalCommittedChunk(d) || s.staging.Has(d) {
 					foundMask[i] = true
 					remaining--
 				}

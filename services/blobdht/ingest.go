@@ -122,89 +122,9 @@ func (s *Service) Put(
 		}
 	}
 
-	uploadCtx, cancelUpload := context.WithCancel(ctx)
-	defer cancelUpload()
-
-	chunkSize := int(s.cfg.ChunkSize)
-	workers := s.cfg.StreamConcurrency
-	jobs := make(chan ingestJob, workers)
-
-	var (
-		mu           sync.Mutex
-		digests      [][]byte
-		stagedByPeer = make(map[string][][]byte)
-		firstErr     error
-		errOnce      sync.Once
-	)
-	setErr := func(err error) {
-		errOnce.Do(func() {
-			firstErr = err
-			cancelUpload()
-		})
-	}
-
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			for job := range jobs {
-				if uploadCtx.Err() != nil {
-					return
-				}
-				peers, err := s.stageChunkToPartition(uploadCtx, job.digest, job.data)
-				if err != nil {
-					setErr(fmt.Errorf("stage chunk %d: %w", job.index, err))
-					return
-				}
-				mu.Lock()
-				for _, addr := range peers {
-					stagedByPeer[addr] = append(stagedByPeer[addr], append([]byte(nil), job.digest[:]...))
-				}
-				mu.Unlock()
-			}
-		})
-	}
-
-	var totalSize uint64
-	chunkIdx := 0
-	for {
-		buf := make([]byte, chunkSize)
-		n, readErr := readFullChunk(r, buf)
-		if n > 0 {
-			if chunkIdx >= MaxChunksPerManifest {
-				setErr(fmt.Errorf("%w: object exceeds max %d chunks", ErrInvalidManifest, MaxChunksPerManifest))
-				break
-			}
-			chunkData := buf[:n]
-			d := digestmaps.SumDigest(chunkData)
-			digests = append(digests, append([]byte(nil), d[:]...))
-			totalSize += uint64(n)
-
-			select {
-			case jobs <- ingestJob{index: chunkIdx, digest: d, data: chunkData}:
-				chunkIdx++
-			case <-uploadCtx.Done():
-				break
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			setErr(fmt.Errorf("read upload stream: %w", readErr))
-			break
-		}
-		if uploadCtx.Err() != nil {
-			break
-		}
-	}
-	close(jobs)
-	wg.Wait()
-
-	if firstErr != nil {
-		return nil, false, firstErr
-	}
-	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
+	digests, totalSize, stagedByPeer, err := s.streamAndStageChunks(ctx, r)
+	if err != nil {
+		return nil, false, err
 	}
 
 	selfID := s.host.Self().ID
@@ -242,6 +162,113 @@ func (s *Service) Put(
 	return BuildUploadReceipt(entry.manifest, entry.digest, hex.EncodeToString([]byte(selfID)), s.cfg.Partitions), created, nil
 }
 
+// streamAndStageChunks reads r in fixed-size chunks, hashes each chunk, and fans out
+// staging across the target partition replicas using a bounded worker pool.
+func (s *Service) streamAndStageChunks(
+	ctx context.Context,
+	r io.Reader,
+) ([][]byte, uint64, map[string][][]byte, error) {
+	uploadCtx, cancelUpload := context.WithCancel(ctx)
+	defer cancelUpload()
+
+	chunkSize := int(s.cfg.ChunkSize)
+	workers := s.cfg.StreamConcurrency
+	jobs := make(chan ingestJob, workers)
+
+	var (
+		mu           sync.Mutex
+		stagedByPeer = make(map[string][][]byte)
+		firstErr     error
+		errOnce      sync.Once
+	)
+	setErr := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			cancelUpload()
+		})
+	}
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for job := range jobs {
+				if uploadCtx.Err() != nil {
+					return
+				}
+				peers, err := s.stageChunkToPartition(uploadCtx, job.digest, job.data)
+				if err != nil {
+					setErr(fmt.Errorf("stage chunk %d: %w", job.index, err))
+					return
+				}
+				mu.Lock()
+				for _, addr := range peers {
+					stagedByPeer[addr] = append(stagedByPeer[addr], append([]byte(nil), job.digest[:]...))
+				}
+				mu.Unlock()
+			}
+		})
+	}
+
+	digests, totalSize, readErr := enqueueUploadChunks(uploadCtx, r, chunkSize, jobs)
+	if readErr != nil {
+		setErr(readErr)
+	}
+	close(jobs)
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, 0, nil, firstErr
+	}
+	if ctx.Err() != nil {
+		return nil, 0, nil, ctx.Err()
+	}
+	return digests, totalSize, stagedByPeer, nil
+}
+
+// enqueueUploadChunks reads r in chunkSize pieces, hashes each chunk, and sends
+// ingestJobs onto jobs until EOF, error, or ctx cancellation.
+func enqueueUploadChunks(
+	ctx context.Context,
+	r io.Reader,
+	chunkSize int,
+	jobs chan<- ingestJob,
+) ([][]byte, uint64, error) {
+	var (
+		digests   [][]byte
+		totalSize uint64
+		chunkIdx  int
+	)
+	for {
+		buf := make([]byte, chunkSize)
+		n, readErr := readFullChunk(r, buf)
+		if n > 0 {
+			if chunkIdx >= MaxChunksPerManifest {
+				return nil, 0, fmt.Errorf("%w: object exceeds max %d chunks", ErrInvalidManifest, MaxChunksPerManifest)
+			}
+			chunkData := buf[:n]
+			d := digestmaps.SumDigest(chunkData)
+			digests = append(digests, append([]byte(nil), d[:]...))
+			totalSize += uint64(n)
+
+			select {
+			case jobs <- ingestJob{index: chunkIdx, digest: d, data: chunkData}:
+				chunkIdx++
+			case <-ctx.Done():
+				return digests, totalSize, nil
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return digests, totalSize, nil
+		}
+		if readErr != nil {
+			return nil, 0, fmt.Errorf("read upload stream: %w", readErr)
+		}
+		if ctx.Err() != nil {
+			return digests, totalSize, nil
+		}
+	}
+}
+
 // readFullChunk reads up to len(buf) bytes from r, returning (n, nil) when buf is filled,
 // (n, io.EOF) ONLY when r genuinely signals io.EOF, and (n, err) on any other stream error
 // (including io.ErrUnexpectedEOF from a truncated HTTP body).
@@ -257,22 +284,6 @@ func readFullChunk(r io.Reader, buf []byte) (int, error) {
 	return total, nil
 }
 
-func manifestsHaveIdenticalContent(a, b *blobdhtpb.Manifest) bool {
-	if a.GetTotalSize() != b.GetTotalSize() || a.GetChunkSize() != b.GetChunkSize() {
-		return false
-	}
-	da, db := a.GetChunkDigests(), b.GetChunkDigests()
-	if len(da) != len(db) {
-		return false
-	}
-	for i := range da {
-		if string(da[i]) != string(db[i]) {
-			return false
-		}
-	}
-	return true
-}
-
 // stageChunkToPartition stages (digest, data) to the correct partiton;
 // up to IngestReplicaFanout valid live in the target partition,
 // returning the remote peer addresses that staged it.
@@ -283,7 +294,7 @@ func (s *Service) stageChunkToPartition(ctx context.Context, digest digestmaps.D
 	var stagedRemote []string
 
 	if part == s.selfPartition {
-		if !s.chunksIdx.Has(digest) {
+		if !s.HasLocalCommittedChunk(digest) {
 			if err := s.staging.Put(digest, data); err != nil {
 				return nil, err
 			}

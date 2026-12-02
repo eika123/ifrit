@@ -110,11 +110,13 @@ func (s *Service) resolveManifestCFT(ctx context.Context, bucket, key string) (*
 //     a strict majority (quorum = k/2 + 1): returns ErrObjectNotFound if >= quorum
 //     report missing, or ErrManifestQuorumFailed if no digest reaches quorum.
 //
-//   - Phase 2 (0-RTT local check & verified preimage walk): If this node's local
-//     manifest already hashes to the winning digest D*, returns it immediately with
-//     zero extra RPCs. Otherwise walks the winning voters V(D*) in random order via
-//     GetManifest until one returns a structurally valid Manifest whose
-//     ManifestDigest equals D*, rejecting any Phase 2 liar.
+//   - Phase 2 (0-RTT local check & verified preimage walk): Let D* be the winning
+//     32-byte manifest digest that reached strict majority quorum in Phase 1, and
+//     V(D*) be the subset of sampled peers that voted for D*. If this node's local
+//     manifest already hashes to D*, returns it immediately with zero extra RPCs.
+//     Otherwise walks V(D*) in random order via GetManifest until one returns a
+//     structurally valid Manifest whose ManifestDigest equals D*, rejecting any
+//     Phase 2 liar.
 func (s *Service) resolveManifestBFT(ctx context.Context, bucket, key string) (*blobdhtpb.Manifest, digestmaps.Digest, error) {
 	selfPeer := s.host.Self()
 	remote := s.globalEp.LiveMembers()
@@ -475,7 +477,7 @@ func (s *Service) fetchVerifiedChunk(ctx context.Context, digest digestmaps.Dige
 
 	// 0-RTT local fast-path if this node belongs to part.
 	if part == s.selfPartition {
-		if data, ok := s.chunksIdx.Get(digest); ok && len(data) == expectedLen && digestmaps.SumDigest(data) == digest {
+		if data, ok := s.getLocalCommittedChunk(digest); ok && len(data) == expectedLen && digestmaps.SumDigest(data) == digest {
 			return data, nil
 		}
 		if data, ok := s.staging.Get(digest); ok && len(data) == expectedLen && digestmaps.SumDigest(data) == digest {

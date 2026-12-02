@@ -62,14 +62,14 @@ func Attach(ep *services.Endpoint, partitions uint64, opts ...Option) (*Service,
 		}
 	}
 
-	store, err := ratelessIBLT.NewKeyedReconcilableStore[string, []byte](hashItem)
+	store, err := ratelessIBLT.NewKeyedReconcilableStore(hashItem)
 	if err != nil {
 		return nil, err
 	}
 	if err := services.AttachStore(ep, "items", store, cfg.storeOpts...); err != nil {
 		return nil, err
 	}
-	indexStore, err := ratelessIBLT.NewKeyedReconcilableStore[string, digestmaps.DigestSymbol](hashIndexEntry)
+	indexStore, err := ratelessIBLT.NewKeyedReconcilableStore(hashIndexEntry)
 	if err != nil {
 		return nil, err
 	}

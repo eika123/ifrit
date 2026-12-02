@@ -3,7 +3,6 @@ package blobdht
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/eika123/ifrit/digestmaps"
-	"github.com/eika123/ifrit/services"
 	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
 	"google.golang.org/protobuf/proto"
 )
@@ -223,101 +221,3 @@ func (idx *manifestIndex) ListPrefix(bucket, prefix string) []manifestEntry {
 	})
 	return out
 }
-
-// chunkIndex maintains an O(1) lookup by digestmaps.Digest over this node's
-// committed intra-partition ratelessIBLT Chunk store.
-type chunkIndex struct {
-	mu       sync.RWMutex
-	byDigest map[digestmaps.Digest][]byte
-}
-
-func newChunkIndex() *chunkIndex {
-	return &chunkIndex{
-		byDigest: make(map[digestmaps.Digest][]byte),
-	}
-}
-
-func (ci *chunkIndex) Put(digest digestmaps.Digest, data []byte) {
-	ci.mu.Lock()
-	if _, exists := ci.byDigest[digest]; !exists {
-		ci.byDigest[digest] = slices.Clone(data)
-	}
-	ci.mu.Unlock()
-}
-
-func (ci *chunkIndex) Get(digest digestmaps.Digest) ([]byte, bool) {
-	ci.mu.RLock()
-	b, ok := ci.byDigest[digest]
-	ci.mu.RUnlock()
-	if !ok {
-		return nil, false
-	}
-	return slices.Clone(b), true
-}
-
-func (ci *chunkIndex) Has(digest digestmaps.Digest) bool {
-	ci.mu.RLock()
-	_, ok := ci.byDigest[digest]
-	ci.mu.RUnlock()
-	return ok
-}
-
-func (ci *chunkIndex) Len() int {
-	ci.mu.RLock()
-	defer ci.mu.RUnlock()
-	return len(ci.byDigest)
-}
-
-// manifestDetector validates reconciled *blobdhtpb.Manifest items before admission.
-type manifestDetector struct {
-	maxChunkBytes uint32
-}
-
-func (d manifestDetector) ValidateItem(_ context.Context, m *blobdhtpb.Manifest) error {
-	return ValidateManifest(m, d.maxChunkBytes)
-}
-
-func (manifestDetector) OnMisbehavior(context.Context, error, []byte) {}
-
-// chunkDetector validates reconciled *blobdhtpb.Chunk items before admission:
-//   - verifies SHA-256(chunk.Data) == chunk.digestmaps.Digest and size <= maxChunkBytes,
-//   - verifies ChunkPartition(digest, numPartitions) == selfPartition,
-//   - verifies the sending mTLS peer's cert SubjectKeyId hashes to selfPartition
-//     (preventing Byzantine partition spoofing on intra-partition anti-entropy).
-type chunkDetector struct {
-	host          services.Host
-	baseServiceID string
-	selfPartition uint64
-	numPartitions uint64
-	maxChunkBytes uint32
-}
-
-func (d chunkDetector) ValidateItem(ctx context.Context, c *blobdhtpb.Chunk) error {
-	if c == nil {
-		return ErrDigestMismatch
-	}
-	digest, ok := digestmaps.DigestFromBytes(c.GetDigest())
-	if !ok {
-		return ErrDigestMismatch
-	}
-	if d.maxChunkBytes > 0 && uint32(len(c.GetData())) > d.maxChunkBytes {
-		return ErrChunkTooLarge
-	}
-	if digestmaps.SumDigest(c.GetData()) != digest {
-		return ErrDigestMismatch
-	}
-	if ChunkPartition(digest, d.numPartitions) != d.selfPartition {
-		return ErrWrongPartition
-	}
-	if d.host != nil {
-		if cert, err := d.host.ValidatePeerCtx(ctx); err == nil && cert != nil && len(cert.SubjectKeyId) > 0 {
-			senderID := string(cert.SubjectKeyId)
-			if ExpectedPeerPartition(senderID, d.baseServiceID, d.numPartitions) != d.selfPartition {
-				return ErrSpoofedSender
-			}
-		}
-	}
-	return nil
-}
-
-func (chunkDetector) OnMisbehavior(context.Context, error, []byte) {}

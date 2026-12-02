@@ -1,6 +1,7 @@
 package blobdht
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -54,7 +55,6 @@ type Service struct {
 	manifestsStore *ratelessIBLT.ReconcilableStore[*blobdhtpb.Manifest]
 	manifestsIdx   *manifestIndex
 	chunksStore    *ratelessIBLT.ReconcilableStore[*blobdhtpb.Chunk]
-	chunksIdx      *chunkIndex
 	staging        *stagingCache
 
 	ctx       context.Context
@@ -171,7 +171,6 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		manifestsStore: manifestsStore,
 		manifestsIdx:   newManifestIndex(),
 		chunksStore:    chunksStore,
-		chunksIdx:      newChunkIndex(),
 		staging:        newStagingCache(cfg.StagingMaxBytes, cfg.StagingTTL),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -187,7 +186,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 
 	// Attach global manifests store (reconciled across all N members of <serviceID>).
 	if err := services.AttachStore(globalEp, "manifests", manifestsStore,
-		services.WithStoreDetector(manifestDetector{maxChunkBytes: cfg.MaxChunkBytes}),
+		services.WithStoreDetector(manifestTamperDetector{maxChunkBytes: cfg.MaxChunkBytes}),
 		services.WithStoreApplier(func(_ context.Context, m *blobdhtpb.Manifest) error {
 			manifestsStore.Insert(m)
 			svc.manifestsIdx.PutReconciled(m)
@@ -202,7 +201,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	// Attach strictly intra-partition chunks store (reconciled ONLY across <serviceID>.p<selfPart>,
 	// offloaded onto DataPlane by Phase 0's AttachStore).
 	if err := services.AttachStore(partEp, "chunks", chunksStore,
-		services.WithStoreDetector(chunkDetector{
+		services.WithStoreDetector(chunkTamperDetector{
 			host:          host,
 			baseServiceID: serviceID,
 			selfPartition: selfPart,
@@ -262,14 +261,24 @@ func (s *Service) GlobalEndpoint() *services.Endpoint { return s.globalEp }
 func (s *Service) PartitionEndpoint() *services.Endpoint { return s.partEp }
 
 // LocalCommittedChunkCount returns the number of committed chunks stored in this node's partition.
-func (s *Service) LocalCommittedChunkCount() int { return s.chunksIdx.Len() }
+func (s *Service) LocalCommittedChunkCount() int { return s.chunksStore.Size() }
 
 // LocalStagedChunkCount returns the number of currently staged uncommitted chunks on this node.
 func (s *Service) LocalStagedChunkCount() int { return s.staging.Len() }
 
 // HasLocalCommittedChunk reports whether digest is in this node's committed partition store.
 func (s *Service) HasLocalCommittedChunk(digest digestmaps.Digest) bool {
-	return s.chunksIdx.Has(digest)
+	chunk, ok := s.chunksStore.GetByDigest(digest.Symbol())
+	return ok && chunk != nil && bytes.Equal(chunk.GetDigest(), digest[:])
+}
+
+// getLocalCommittedChunk retrieves a cloned copy of the committed chunk bytes for digest.
+func (s *Service) getLocalCommittedChunk(digest digestmaps.Digest) ([]byte, bool) {
+	chunk, ok := s.chunksStore.GetByDigest(digest.Symbol())
+	if !ok || chunk == nil || !bytes.Equal(chunk.GetDigest(), digest[:]) {
+		return nil, false
+	}
+	return slices.Clone(chunk.GetData()), true
 }
 
 // Readiness evaluates the node's live bootstrap readiness against its configured ConsistencyMode.
@@ -344,17 +353,15 @@ func (s *Service) checkReady(mode ConsistencyMode) error {
 }
 
 // commitChunkLocal inserts a verified chunk into this node's intra-partition ratelessIBLT store
-// and O(1) chunkIndex (idempotent).
+// (idempotent).
 func (s *Service) commitChunkLocal(digest digestmaps.Digest, data []byte) {
-	if s.chunksIdx.Has(digest) {
+	if s.HasLocalCommittedChunk(digest) {
 		return
 	}
-	cp := slices.Clone(data)
 	chunk := &blobdhtpb.Chunk{
 		Digest: slices.Clone(digest[:]),
-		Data:   cp,
+		Data:   slices.Clone(data),
 	}
-	s.chunksIdx.Put(digest, cp)
 	s.chunksStore.Insert(chunk)
 }
 

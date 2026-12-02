@@ -119,7 +119,7 @@ func (m *blobRPCMux) HasChunks(ctx context.Context, req *blobdhtpb.HasChunksRequ
 		if !ok {
 			continue
 		}
-		present[i] = svc.chunksIdx.Has(d) || svc.staging.Has(d)
+		present[i] = svc.HasLocalCommittedChunk(d) || svc.staging.Has(d)
 	}
 	return &blobdhtpb.HasChunksResponse{Present: present}, nil
 }
@@ -160,7 +160,7 @@ func (s *Service) stageIncomingChunk(chunk *blobdhtpb.Chunk) error {
 		return status.Errorf(codes.FailedPrecondition, "chunk belongs to partition %d, not %d",
 			ChunkPartition(d, s.cfg.Partitions), s.selfPartition)
 	}
-	if s.chunksIdx.Has(d) {
+	if s.HasLocalCommittedChunk(d) {
 		return nil // already committed (deduplicated)
 	}
 	if err := s.staging.Put(d, chunk.GetData()); err != nil {
@@ -209,7 +209,7 @@ func (m *blobRPCMux) StreamChunks(stream blobdhtpb.BlobDHT_StreamChunksServer) e
 			}
 			continue
 		}
-		data, ok := svc.chunksIdx.Get(d)
+		data, ok := svc.getLocalCommittedChunk(d)
 		if !ok {
 			data, ok = svc.staging.Get(d)
 		}

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/eika123/ifrit/digestmaps"
 	"io"
 	"net"
 	"strconv"
@@ -279,17 +278,19 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 
 	// 1. Byzantine chunk corruption: flip bits inside node 1's committed chunks AND clear node 2's
 	// local chunk copy so node 2 MUST fetch remotely across node 0 (honest) & node 1 (corrupted)!
-	svcs[1].chunksIdx.mu.Lock()
-	for d, b := range svcs[1].chunksIdx.byDigest {
-		corrupt := append([]byte(nil), b...)
+	for _, c := range svcs[1].chunksStore.Elements() {
+		corrupt := append([]byte(nil), c.GetData()...)
 		corrupt[0] ^= 0xFF
-		svcs[1].chunksIdx.byDigest[d] = corrupt
+		svcs[1].chunksStore.Remove(c)
+		svcs[1].chunksStore.Insert(&blobdhtpb.Chunk{
+			Digest: append([]byte(nil), c.GetDigest()...),
+			Data:   corrupt,
+		})
 	}
-	svcs[1].chunksIdx.mu.Unlock()
 
-	svcs[2].chunksIdx.mu.Lock()
-	svcs[2].chunksIdx.byDigest = make(map[digestmaps.Digest][]byte)
-	svcs[2].chunksIdx.mu.Unlock()
+	for _, c := range svcs[2].chunksStore.Elements() {
+		svcs[2].chunksStore.Remove(c)
+	}
 
 	// Node 2 streams the entire blob: any chunk served by corrupted node 1 fails SHA-256 and
 	// transparently fails over to honest node 0!

@@ -16,10 +16,23 @@ import (
 )
 
 // TransportHost is the minimal mTLS gRPC transport surface required by opt-in
-// services in services/. Both *ifrit.Client and *core.Node implement TransportHost.
+// services in services/. *ifrit.Client, *core.Node, and *services.DataPlane
+// all implement TransportHost.
 type TransportHost interface {
+	// RegisterGRPCService mounts impl exclusively for desc.ServiceName before Start(),
+	// failing if desc.ServiceName is already registered. Use for single-instance gRPC services.
 	RegisterGRPCService(desc *grpc.ServiceDesc, impl any) error
+
+	// EnsureGRPCService gets or mounts a shared singleton implementation for desc.ServiceName
+	// before Start(): the first caller invokes factory() and mounts the result; subsequent
+	// callers receive that same instance.
+	//
+	// This is the standard hook for mounting metadata-routing multiplexers when multiple
+	// logical serviceIDs or stores share one Host or DataPlane (e.g. AttachStore mounts
+	// reconcile.Mux keyed by "store-id", and multi-instance service packages mount their
+	// own RPC mux keyed by serviceID metadata).
 	EnsureGRPCService(desc *grpc.ServiceDesc, factory func() (any, error)) (any, error)
+
 	ConnProvider() reconcile.ConnProvider
 	PeerAuthenticator() reconcile.PeerAuthenticator
 	ValidatePeerCtx(ctx context.Context) (*x509.Certificate, error)
