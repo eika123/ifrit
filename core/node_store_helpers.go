@@ -85,7 +85,7 @@ func (n *Node) DivergentSets(peer *discovery.Peer) (dataDiff, accDiff, viewDiff,
 }
 
 // NoteDigests returns the digest symbols of all local notes in the version vector.
-func (n *Node) NoteDigests() []digestmaps.DigestSymbol {
+func (n *Node) NoteDigests() ([]digestmaps.DigestSymbol, error) {
 	return n.view.NoteDigests()
 }
 
@@ -108,7 +108,7 @@ func (n *Node) CertFingerprintBytes() []byte {
 }
 
 // CertDigests returns the digest symbols of all local certificates.
-func (n *Node) CertDigests() []digestmaps.DigestSymbol {
+func (n *Node) CertDigests() ([]digestmaps.DigestSymbol, error) {
 	return n.view.CertDigests()
 }
 

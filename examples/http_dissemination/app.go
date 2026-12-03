@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit"
+	"github.com/eika123/ifrit/digestmaps"
 	log "github.com/inconshreveable/log15"
 )
 
@@ -232,7 +233,11 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleGetItems(w http.ResponseWriter, r *http.Request) {
-	elems := a.store.Elements()
+	elems, err := digestmaps.Collect(a.store)
+	if err != nil {
+		http.Error(w, fmt.Sprintf(`{"error":"read store failed: %v"}`, err), http.StatusInternalServerError)
+		return
+	}
 	sort.Strings(elems)
 
 	resp := ItemsResponse{
@@ -270,7 +275,11 @@ func (a *App) handlePostItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, isNew := a.store.Insert(item)
+	_, isNew, err := a.store.Insert(item)
+	if err != nil {
+		http.Error(w, fmt.Sprintf(`{"error":"insert failed: %v"}`, err), http.StatusInternalServerError)
+		return
+	}
 
 	resp := PostItemResponse{
 		Status:      "added",

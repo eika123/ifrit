@@ -24,8 +24,8 @@ const DefaultMaxSymbols = 1 << 20
 // for a reconcilable set.
 type SketchStore[S digestmaps.Symbol[S]] interface {
 	SnapshotSketch() riblt.Sketch[S]
-	MakeEncoder() riblt.Encoder[S]
-	MakeDecoder() riblt.Decoder[S]
+	MakeEncoder() (riblt.Encoder[S], error)
+	MakeDecoder() (riblt.Decoder[S], error)
 }
 
 // ReconcileDiff holds the decoded symmetric difference (A\B and B\A) and remote fingerprint.
@@ -151,7 +151,10 @@ func sendRatelessSymbols[S digestmaps.Symbol[S]](
 	decodedCh <-chan struct{},
 	doneCh <-chan reconcileResult[S],
 ) (ReconcileDiff[S], error) {
-	enc := store.MakeEncoder()
+	enc, err := store.MakeEncoder()
+	if err != nil {
+		return ReconcileDiff[S]{}, err
+	}
 	for range skip {
 		enc.ProduceNextCodedSymbol()
 	}
@@ -267,7 +270,10 @@ func decodeRatelessFallback[S digestmaps.Symbol[S]](
 	buffered []riblt.CodedSymbol[S],
 	maxSymbols int,
 ) (ReconcileDiff[S], error) {
-	dec := store.MakeDecoder()
+	dec, err := store.MakeDecoder()
+	if err != nil {
+		return ReconcileDiff[S]{}, err
+	}
 	received := len(buffered)
 	if maxSymbols > 0 && received > maxSymbols {
 		return ReconcileDiff[S]{}, fmt.Errorf("%w: coded symbols %d > %d", reconcile.ErrSessionLimitExceeded, received, maxSymbols)

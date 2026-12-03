@@ -96,12 +96,21 @@ func (service *Service) router() http.Handler {
 				http.Error(w, "missing query parameter q", http.StatusBadRequest)
 				return
 			}
-			if entries, found := service.index.GetByKey(key); found {
+			entries, found, err := service.index.GetByKey(key)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("index lookup failed: %v", err), http.StatusInternalServerError)
+				return
+			}
+			if found {
 				if service.redirectIfRemote(w, r, entries[0].Value) {
 					return
 				}
 			}
-			kvPairs, found := service.items.GetByKey(key)
+			kvPairs, found, err := service.items.GetByKey(key)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("item lookup failed: %v", err), http.StatusInternalServerError)
+				return
+			}
 			if !found {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -124,13 +133,20 @@ func (service *Service) router() http.Handler {
 			}
 
 			itemHash := service.items.Digest(item)
-			service.index.Insert(IndexEntry{Key: item.Key, Value: itemHash})
+			if _, _, err := service.index.Insert(IndexEntry{Key: item.Key, Value: itemHash}); err != nil {
+				http.Error(w, fmt.Sprintf("index insert failed: %v", err), http.StatusInternalServerError)
+				return
+			}
 
 			if service.redirectIfRemote(w, r, itemHash) {
 				return
 			}
 
-			_, newlyAdded := service.items.Insert(item)
+			_, newlyAdded, err := service.items.Insert(item)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("item insert failed: %v", err), http.StatusInternalServerError)
+				return
+			}
 			if newlyAdded {
 				w.WriteHeader(http.StatusCreated)
 			} else {

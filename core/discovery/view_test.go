@@ -1244,21 +1244,25 @@ func (suite *ViewTestSuite) TestViewNotesVersionVectorFingerprintAndMonotonicity
 
 	noteStore := v.NoteStore()
 	require.NotNil(suite.T(), noteStore)
-	note, found := noteStore.GetByDigest(d2)
+	note, found, err := noteStore.GetByDigest(d2)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), found)
 	assert.Equal(suite.T(), uint64(2), note.Epoch())
 
 	// Both epoch 1 and epoch 2 notes exist in the grow-only noteStore
-	note1, found1 := noteStore.GetByDigest(d1)
+	note1, found1, err := noteStore.GetByDigest(d1)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), found1)
 	assert.Equal(suite.T(), uint64(1), note1.Epoch())
 
 	// Test NoteByDigest and NotesByDigests
-	singleNote, foundSingle := v.NoteByDigest(d2)
+	singleNote, foundSingle, err := v.NoteByDigest(d2)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), foundSingle)
 	assert.NotNil(suite.T(), singleNote)
 
-	batchNotes, allFound := v.NotesByDigests([]digestmaps.DigestSymbol{d1, d2})
+	batchNotes, allFound, err := v.NotesByDigests([]digestmaps.DigestSymbol{d1, d2})
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), allFound)
 	assert.Len(suite.T(), batchNotes, 2)
 
@@ -1312,14 +1316,17 @@ func (suite *ViewTestSuite) TestViewCertificatesFingerprintAndStore() {
 	assert.Equal(suite.T(), noteFP^newCertFP, newCombinedFP)
 
 	// Verify retrieval by digest
-	digests := v.CertDigests()
+	digests, err := v.CertDigests()
+	require.NoError(suite.T(), err)
 	require.Len(suite.T(), digests, 2)
 
-	certObj, found := v.CertByDigest(digests[0])
+	certObj, found, err := v.CertByDigest(digests[0])
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), found)
 	assert.NotNil(suite.T(), certObj)
 
-	batchCerts, allFound := v.CertsByDigests(digests)
+	batchCerts, allFound, err := v.CertsByDigests(digests)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), allFound)
 	assert.Len(suite.T(), batchCerts, 2)
 
@@ -1333,9 +1340,13 @@ func (suite *ViewTestSuite) TestViewCertificatesFingerprintAndStore() {
 }
 
 func (v *View) AddTestPeer(p *Peer) {
-	v.viewStore.Insert(p)
+	if _, _, err := v.viewStore.Insert(p); err != nil {
+		log.Error("AddTestPeer viewStore.Insert failed", "err", err)
+	}
 	if v.certStore != nil && p.cert != nil && len(p.cert.Raw) > 0 {
-		v.certStore.Insert(pki.CertificateFromX509(p.cert))
+		if _, _, err := v.certStore.Insert(pki.CertificateFromX509(p.cert)); err != nil {
+			log.Error("AddTestPeer certStore.Insert failed", "err", err)
+		}
 	}
 }
 

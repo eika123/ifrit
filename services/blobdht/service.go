@@ -188,7 +188,9 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	if err := services.AttachStore(globalEp, "manifests", manifestsStore,
 		services.WithStoreDetector(manifestTamperDetector{maxChunkBytes: cfg.MaxChunkBytes}),
 		services.WithStoreApplier(func(_ context.Context, m *blobdhtpb.Manifest) error {
-			manifestsStore.Insert(m)
+			if _, _, err := manifestsStore.Insert(m); err != nil {
+				return fmt.Errorf("blobdht: insert reconciled manifest: %w", err)
+			}
 			svc.manifestsIdx.PutReconciled(m)
 			svc.promoteManifestChunks(m)
 			return nil
@@ -210,7 +212,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		}),
 		services.WithStoreApplier(func(_ context.Context, chunk *blobdhtpb.Chunk) error {
 			if dig, ok := digestmaps.DigestFromBytes(chunk.GetDigest()); ok {
-				svc.commitChunkLocal(dig, chunk.GetData())
+				return svc.commitChunkLocal(dig, chunk.GetData())
 			}
 			return nil
 		}),
@@ -268,13 +270,21 @@ func (s *Service) LocalStagedChunkCount() int { return s.staging.Len() }
 
 // HasLocalCommittedChunk reports whether digest is in this node's committed partition store.
 func (s *Service) HasLocalCommittedChunk(digest digestmaps.Digest) bool {
-	chunk, ok := s.chunksStore.GetByDigest(digest.Symbol())
+	chunk, ok, err := s.chunksStore.GetByDigest(digest.Symbol())
+	if err != nil {
+		log.Error("blobdht: chunksStore.GetByDigest failed", "service", s.serviceID, "err", err)
+		return false
+	}
 	return ok && chunk != nil && bytes.Equal(chunk.GetDigest(), digest[:])
 }
 
 // getLocalCommittedChunk retrieves a cloned copy of the committed chunk bytes for digest.
 func (s *Service) getLocalCommittedChunk(digest digestmaps.Digest) ([]byte, bool) {
-	chunk, ok := s.chunksStore.GetByDigest(digest.Symbol())
+	chunk, ok, err := s.chunksStore.GetByDigest(digest.Symbol())
+	if err != nil {
+		log.Error("blobdht: chunksStore.GetByDigest failed", "service", s.serviceID, "err", err)
+		return nil, false
+	}
 	if !ok || chunk == nil || !bytes.Equal(chunk.GetDigest(), digest[:]) {
 		return nil, false
 	}
@@ -354,15 +364,18 @@ func (s *Service) checkReady(mode FaultToleranceMode) error {
 
 // commitChunkLocal inserts a verified chunk into this node's intra-partition ratelessIBLT store
 // (idempotent).
-func (s *Service) commitChunkLocal(digest digestmaps.Digest, data []byte) {
+func (s *Service) commitChunkLocal(digest digestmaps.Digest, data []byte) error {
 	if s.HasLocalCommittedChunk(digest) {
-		return
+		return nil
 	}
 	chunk := &blobdhtpb.Chunk{
 		Digest: slices.Clone(digest[:]),
 		Data:   slices.Clone(data),
 	}
-	s.chunksStore.Insert(chunk)
+	if _, _, err := s.chunksStore.Insert(chunk); err != nil {
+		return fmt.Errorf("blobdht: insert committed chunk: %w", err)
+	}
+	return nil
 }
 
 // promoteManifestChunks promotes any locally staged chunks referenced by m that belong to
@@ -384,7 +397,10 @@ func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 			continue
 		}
 		if data, ok := s.staging.Take(d); ok {
-			s.commitChunkLocal(d, data)
+			if err := s.commitChunkLocal(d, data); err != nil {
+				log.Error("blobdht: promote staged chunk failed", "service", s.serviceID, "err", err)
+				continue
+			}
 			promoted++
 		}
 	}

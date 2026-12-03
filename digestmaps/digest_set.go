@@ -39,9 +39,10 @@ func NewMutableDigestSet[T any, S Symbol[S]](hasher Hasher[T, S]) (MutableRevers
 }
 
 // insertLocked adds item to the set under s.mu, returning its digest and whether it was newly inserted.
-func (s *digestSet[T, S]) insertLocked(item T) (S, bool) {
+func (s *digestSet[T, S]) insertLocked(item T) (S, bool, error) {
+	var zero S
 	if s.hasher == nil {
-		panic(ErrNilHasher)
+		return zero, false, ErrNilHasher
 	}
 	if s.itemsByDigest == nil {
 		s.itemsByDigest = make(map[S]T)
@@ -50,17 +51,17 @@ func (s *digestSet[T, S]) insertLocked(item T) (S, bool) {
 	d := s.hasher(item)
 
 	if _, exists := s.itemsByDigest[d]; exists {
-		return d, false
+		return d, false, nil
 	}
 
 	s.itemsByDigest[d] = item
 	s.fingerprint = s.fingerprint.XOR(d)
-	return d, true
+	return d, true, nil
 }
 
 // Insert adds an element to the set.
-// Returns the element's digest of type S and true if the element was newly inserted.
-func (s *digestSet[T, S]) Insert(item T) (S, bool) {
+// Returns the element's digest of type S, true if the element was newly inserted, and any error.
+func (s *digestSet[T, S]) Insert(item T) (S, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -68,9 +69,9 @@ func (s *digestSet[T, S]) Insert(item T) (S, bool) {
 }
 
 // InsertBatch inserts multiple elements into the set and returns the count of newly added elements.
-func (s *digestSet[T, S]) InsertBatch(elems ...T) int {
+func (s *digestSet[T, S]) InsertBatch(elems ...T) (int, error) {
 	if len(elems) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	s.mu.Lock()
@@ -82,14 +83,19 @@ func (s *digestSet[T, S]) InsertBatch(elems ...T) int {
 
 	added := 0
 	for _, elem := range elems {
-		if _, inserted := s.insertLocked(elem); inserted {
+		_, inserted, err := s.insertLocked(elem)
+		if err != nil {
+			return added, err
+		}
+		if inserted {
 			added++
 		}
 	}
-	return added
+	return added, nil
 }
 
 // Digest computes and returns the deterministic digest symbol for the given item.
+// Panics if the digestSet was constructed with a nil hasher.
 func (s *digestSet[T, S]) Digest(item T) S {
 	if s.hasher == nil {
 		panic(ErrNilHasher)
@@ -99,60 +105,60 @@ func (s *digestSet[T, S]) Digest(item T) S {
 
 // Remove removes an element from the set.
 // Returns true if the element was present and removed.
-func (s *digestSet[T, S]) Remove(item T) bool {
+func (s *digestSet[T, S]) Remove(item T) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.hasher == nil {
-		panic(ErrNilHasher)
+		return false, ErrNilHasher
 	}
 	if s.itemsByDigest == nil {
-		return false
+		return false, nil
 	}
 
 	d := s.hasher(item)
 
 	if _, exists := s.itemsByDigest[d]; !exists {
-		return false
+		return false, nil
 	}
 
 	delete(s.itemsByDigest, d)
 	s.fingerprint = s.fingerprint.XOR(d)
-	return true
+	return true, nil
 }
 
 // RemoveByDigest removes an element by its digest.
 // Returns true if the element was present and removed.
-func (s *digestSet[T, S]) RemoveByDigest(digest S) bool {
+func (s *digestSet[T, S]) RemoveByDigest(digest S) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if _, exists := s.itemsByDigest[digest]; !exists {
-		return false
+		return false, nil
 	}
 
 	delete(s.itemsByDigest, digest)
 	s.fingerprint = s.fingerprint.XOR(digest)
-	return true
+	return true, nil
 }
 
 // Contains retrieves the stored element matching item's digest.
 // Returns the stored element and true if found, or zero value and false otherwise.
-func (s *digestSet[T, S]) Contains(item T) (T, bool) {
+func (s *digestSet[T, S]) Contains(item T) (T, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var zero T
 	if s.hasher == nil {
-		panic(ErrNilHasher)
+		return zero, false, ErrNilHasher
 	}
 	if s.itemsByDigest == nil {
-		var zero T
-		return zero, false
+		return zero, false, nil
 	}
 
 	d := s.hasher(item)
 	stored, exists := s.itemsByDigest[d]
-	return stored, exists
+	return stored, exists, nil
 }
 
 // ContainsDigest returns true if an item with the given digest exists in the set.
@@ -165,23 +171,23 @@ func (s *digestSet[T, S]) ContainsDigest(digest S) bool {
 }
 
 // GetByDigest returns the item associated with the digest in O(1) time.
-func (s *digestSet[T, S]) GetByDigest(digest S) (T, bool) {
+func (s *digestSet[T, S]) GetByDigest(digest S) (T, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	item, exists := s.itemsByDigest[digest]
-	return item, exists
+	return item, exists, nil
 }
 
 // GetByDigests retrieves multiple elements by their digests in a single operation under one read lock.
 // Returns a slice containing all found elements and true if all requested digests were found,
 // or false if one or more digests were missing.
-func (s *digestSet[T, S]) GetByDigests(digests []S) ([]T, bool) {
+func (s *digestSet[T, S]) GetByDigests(digests []S) ([]T, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if len(digests) == 0 {
-		return nil, true
+		return nil, true, nil
 	}
 
 	elems := make([]T, 0, len(digests))
@@ -193,7 +199,7 @@ func (s *digestSet[T, S]) GetByDigests(digests []S) ([]T, bool) {
 			allFound = false
 		}
 	}
-	return elems, allFound
+	return elems, allFound, nil
 }
 
 // Size returns the total count of items in the set.
@@ -221,7 +227,7 @@ func (s *digestSet[T, S]) Fingerprint() S {
 }
 
 // DigestsCopy returns a slice containing the digests of all elements in the set.
-func (s *digestSet[T, S]) DigestsCopy() []S {
+func (s *digestSet[T, S]) DigestsCopy() ([]S, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -229,7 +235,7 @@ func (s *digestSet[T, S]) DigestsCopy() []S {
 	for d := range s.itemsByDigest {
 		digests = append(digests, d)
 	}
-	return digests
+	return digests, nil
 }
 
 // Slice returns all elements currently in the set as a slice.
@@ -244,13 +250,27 @@ func (s *digestSet[T, S]) Slice() []T {
 	return items
 }
 
-// Elements returns all elements currently in the set as a slice.
-func (s *digestSet[T, S]) Elements() []T {
-	return s.Slice()
+// ForEach invokes fn for every element currently in the set.
+// The snapshot is taken under the read lock and fn runs unlocked so callbacks
+// may safely re-enter the store without deadlocking.
+func (s *digestSet[T, S]) ForEach(fn func(elem T) error) error {
+	if fn == nil {
+		return nil
+	}
+	items := s.Slice()
+	for _, item := range items {
+		if err := fn(item); err != nil {
+			if errors.Is(err, ErrStopIteration) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
-// Copy creates an independent, deep clone of the digestSet.
-func (s *digestSet[T, S]) Copy() ReverseIndexStore[T, S] {
+// Copy creates an independent, deep clone of the digestSet (satisfies CloneableStore).
+func (s *digestSet[T, S]) Copy() (ReverseIndexStore[T, S], error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -264,7 +284,7 @@ func (s *digestSet[T, S]) Copy() ReverseIndexStore[T, S] {
 		cp.itemsByDigest[d] = item
 	}
 
-	return cp
+	return cp, nil
 }
 
 // Close satisfies ReverseIndexStore (and io.Closer). For in-memory digestSet,

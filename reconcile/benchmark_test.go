@@ -48,12 +48,20 @@ func seedBenchmarkStores(
 	for i := range sharedCount {
 		shared[i] = fmt.Sprintf("shared-item-%06d", i)
 	}
-	storeA.InsertBatch(shared...)
-	storeB.InsertBatch(shared...)
+	if _, err := storeA.InsertBatch(shared...); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := storeB.InsertBatch(shared...); err != nil {
+		b.Fatal(err)
+	}
 
 	for i := range diffCount {
-		storeA.Insert(fmt.Sprintf("diff-a-%06d", i))
-		storeB.Insert(fmt.Sprintf("diff-b-%06d", i))
+		if _, _, err := storeA.Insert(fmt.Sprintf("diff-a-%06d", i)); err != nil {
+			b.Fatal(err)
+		}
+		if _, _, err := storeB.Insert(fmt.Sprintf("diff-b-%06d", i)); err != nil {
+			b.Fatal(err)
+		}
 	}
 	return storeA, storeB
 }

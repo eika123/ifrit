@@ -14,7 +14,7 @@ import (
 // discovered via optional interface type assertions on Set.
 type Set interface {
 	Fingerprint() digestmaps.DigestSymbol
-	DigestsCopy() []digestmaps.DigestSymbol
+	DigestsCopy() ([]digestmaps.DigestSymbol, error)
 }
 
 // NegotiationStream carries opaque Phase 1 negotiation payloads over the active Reconcile stream.

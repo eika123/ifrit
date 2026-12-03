@@ -14,6 +14,7 @@ import (
 
 	"github.com/eika123/ifrit"
 	"github.com/eika123/ifrit/crypto/cauth"
+	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/services"
 	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
 	"github.com/stretchr/testify/assert"
@@ -278,18 +279,25 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 
 	// 1. Byzantine chunk corruption: flip bits inside node 1's committed chunks AND clear node 2's
 	// local chunk copy so node 2 MUST fetch remotely across node 0 (honest) & node 1 (corrupted)!
-	for _, c := range svcs[1].chunksStore.Elements() {
+	chunks1, err := digestmaps.Collect(svcs[1].chunksStore)
+	require.NoError(t, err)
+	for _, c := range chunks1 {
 		corrupt := append([]byte(nil), c.GetData()...)
 		corrupt[0] ^= 0xFF
-		svcs[1].chunksStore.Remove(c)
-		svcs[1].chunksStore.Insert(&blobdhtpb.Chunk{
+		_, err = svcs[1].chunksStore.Remove(c)
+		require.NoError(t, err)
+		_, _, err = svcs[1].chunksStore.Insert(&blobdhtpb.Chunk{
 			Digest: append([]byte(nil), c.GetDigest()...),
 			Data:   corrupt,
 		})
+		require.NoError(t, err)
 	}
 
-	for _, c := range svcs[2].chunksStore.Elements() {
-		svcs[2].chunksStore.Remove(c)
+	chunks2, err := digestmaps.Collect(svcs[2].chunksStore)
+	require.NoError(t, err)
+	for _, c := range chunks2 {
+		_, err = svcs[2].chunksStore.Remove(c)
+		require.NoError(t, err)
 	}
 
 	// Node 2 streams the entire blob: any chunk served by corrupted node 1 fails SHA-256 and

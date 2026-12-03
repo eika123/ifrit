@@ -174,9 +174,11 @@ func TestSync_TwoNodeDataConvergence(t *testing.T) {
 
 	item1 := "bulk-dataset-record-alpha"
 	item2 := "bulk-dataset-record-beta"
-	d1, added1 := storeA.Insert(item1)
+	d1, added1, err := storeA.Insert(item1)
+	require.NoError(t, err)
 	require.True(t, added1)
-	d2, added2 := storeA.Insert(item2)
+	d2, added2, err := storeA.Insert(item2)
+	require.NoError(t, err)
 	require.True(t, added2)
 
 	assert.Equal(t, 2, storeA.Size())
@@ -194,11 +196,13 @@ func TestSync_TwoNodeDataConvergence(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond, "Node B store must converge to size 2")
 
 	// 4. Verify exact items were ingested into Node B's store
-	val1, ok1 := storeB.GetByDigest(d1)
+	val1, ok1, err := storeB.GetByDigest(d1)
+	require.NoError(t, err)
 	require.True(t, ok1)
 	assert.Equal(t, item1, val1)
 
-	val2, ok2 := storeB.GetByDigest(d2)
+	val2, ok2, err := storeB.GetByDigest(d2)
+	require.NoError(t, err)
 	require.True(t, ok2)
 	assert.Equal(t, item2, val2)
 
@@ -235,9 +239,11 @@ func TestSync_BidirectionalMutualConvergence(t *testing.T) {
 	// Node A has itemA; Node B has itemB
 	itemA := "unique-item-from-node-a"
 	itemB := "unique-item-from-node-b"
-	dA, addedA := storeA.Insert(itemA)
+	dA, addedA, err := storeA.Insert(itemA)
+	require.NoError(t, err)
 	require.True(t, addedA)
-	dB, addedB := storeB.Insert(itemB)
+	dB, addedB, err := storeB.Insert(itemB)
+	require.NoError(t, err)
 	require.True(t, addedB)
 
 	assert.Equal(t, 1, storeA.Size())
@@ -251,11 +257,13 @@ func TestSync_BidirectionalMutualConvergence(t *testing.T) {
 		return storeA.Size() == 2 && storeB.Size() == 2
 	}, 5*time.Second, 20*time.Millisecond, "Both stores must mutually converge to size 2")
 
-	valAonB, ok := storeB.GetByDigest(dA)
+	valAonB, ok, err := storeB.GetByDigest(dA)
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, itemA, valAonB)
 
-	valBonA, ok := storeA.GetByDigest(dB)
+	valBonA, ok, err := storeA.GetByDigest(dB)
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, itemB, valBonA)
 
@@ -297,10 +305,12 @@ func TestSync_TelemetryAccountingDuringConvergence(t *testing.T) {
 
 	item1 := "telemetry-bulk-record-one-12345"
 	item2 := "telemetry-bulk-record-two-67890"
-	d1, added1 := storeA.Insert(item1)
+	d1, added1, err := storeA.Insert(item1)
+	require.NoError(t, err)
 	require.True(t, added1)
 	require.NotZero(t, d1)
-	d2, added2 := storeA.Insert(item2)
+	d2, added2, err := storeA.Insert(item2)
+	require.NoError(t, err)
 	require.True(t, added2)
 	require.NotZero(t, d2)
 

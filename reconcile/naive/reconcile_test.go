@@ -30,11 +30,15 @@ func TestNaiveReconciler_MTLSOverCommAndMux(t *testing.T) {
 	storeDataB, err := NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 
-	storeCertA.InsertBatch("cert-a", "cert-shared")
-	storeCertB.InsertBatch("cert-b", "cert-shared")
+	_, err = storeCertA.InsertBatch("cert-a", "cert-shared")
+	require.NoError(t, err)
+	_, err = storeCertB.InsertBatch("cert-b", "cert-shared")
+	require.NoError(t, err)
 	for i := 0; i < 20; i++ {
-		storeDataA.Insert(fmt.Sprintf("item-a-%d", i))
-		storeDataB.Insert(fmt.Sprintf("item-b-%d", i))
+		_, _, err = storeDataA.Insert(fmt.Sprintf("item-a-%d", i))
+		require.NoError(t, err)
+		_, _, err = storeDataB.Insert(fmt.Sprintf("item-b-%d", i))
+		require.NoError(t, err)
 	}
 
 	auth := func(ctx context.Context) error {
@@ -137,7 +141,8 @@ func TestNaiveReconciler_AuthEnforcedBeforeDataExchange(t *testing.T) {
 
 	storeB, err := NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	storeB.Insert("secret-server-item")
+	_, _, err = storeB.Insert("secret-server-item")
+	require.NoError(t, err)
 
 	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
 		Negotiator: storeB.Negotiator(),
@@ -187,10 +192,14 @@ func TestNaiveReconciler_LargeBatchedDigestExchange(t *testing.T) {
 	for i := 0; i < sharedCount; i++ {
 		shared[i] = fmt.Sprintf("shared-%d", i)
 	}
-	storeA.InsertBatch(shared...)
-	storeB.InsertBatch(shared...)
-	storeA.Insert("only-on-a")
-	storeB.Insert("only-on-b")
+	_, err = storeA.InsertBatch(shared...)
+	require.NoError(t, err)
+	_, err = storeB.InsertBatch(shared...)
+	require.NoError(t, err)
+	_, _, err = storeA.Insert("only-on-a")
+	require.NoError(t, err)
+	_, _, err = storeB.Insert("only-on-b")
+	require.NoError(t, err)
 
 	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
 		Negotiator:   storeA.Negotiator(),
@@ -235,7 +244,8 @@ func TestNaiveReconciler_ItemApplierAndFramingGuards(t *testing.T) {
 	require.NoError(t, err)
 	storeB, err := NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	storeA.InsertBatch("valid-item", "rejected-item")
+	_, err = storeA.InsertBatch("valid-item", "rejected-item")
+	require.NoError(t, err)
 
 	det := &testutil.RecordingDetector[string]{}
 	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
@@ -247,8 +257,8 @@ func TestNaiveReconciler_ItemApplierAndFramingGuards(t *testing.T) {
 			if item == "rejected-item" {
 				return errors.New("policy rejected")
 			}
-			storeB.Insert(item)
-			return nil
+			_, _, err := storeB.Insert(item)
+			return err
 		},
 		StoreID: "data",
 	})
@@ -274,7 +284,8 @@ func TestNaiveReconciler_ItemApplierAndFramingGuards(t *testing.T) {
 	_, err = recA.ReconcileWithPeer(ctx, addrB)
 	require.Error(t, err)
 	assert.GreaterOrEqual(t, det.Count(), 1)
-	_, hasRejected := storeB.Contains("rejected-item")
+	_, hasRejected, err := storeB.Contains("rejected-item")
+	require.NoError(t, err)
 	assert.False(t, hasRejected)
 }
 
@@ -285,7 +296,8 @@ func TestNaiveReconciler_MaxDigestsLimitAndMalformedPayload(t *testing.T) {
 	require.NoError(t, err)
 	storeB, err := NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	storeA.InsertBatch("a", "b", "c", "d", "e")
+	_, err = storeA.InsertBatch("a", "b", "c", "d", "e")
+	require.NoError(t, err)
 
 	det := &testutil.RecordingDetector[string]{}
 	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{

@@ -267,7 +267,8 @@ func (suite *HandlerTestSuite) TestSpread_InvalidNoteSignatureRejectedFromStore(
 	require.Error(suite.T(), err)
 
 	rawNote := discovery.NoteFromPb(badSigPb)
-	stored, found := node.view.NoteStore().Contains(rawNote)
+	stored, found, err := node.view.NoteStore().Contains(rawNote)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Spread must reject notes with invalid signatures from entering NoteStore")
 	require.Nil(suite.T(), stored)
 }

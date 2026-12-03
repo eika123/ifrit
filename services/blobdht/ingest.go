@@ -154,7 +154,9 @@ func (s *Service) Put(
 		return nil, false, err
 	}
 	if created {
-		s.manifestsStore.Insert(entry.manifest)
+		if _, _, err := s.manifestsStore.Insert(entry.manifest); err != nil {
+			return nil, false, fmt.Errorf("blobdht: insert manifest: %w", err)
+		}
 		s.promoteManifestChunks(entry.manifest)
 		s.sendCommitHints(ctx, stagedByPeer)
 	}

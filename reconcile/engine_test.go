@@ -84,7 +84,8 @@ func newTestStore(t *testing.T, items ...string) digestmaps.ReverseIndexStore[st
 	t.Helper()
 	s, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	s.InsertBatch(items...)
+	_, err = s.InsertBatch(items...)
+	require.NoError(t, err)
 	return s
 }
 
@@ -593,8 +594,10 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	require.NoError(t, err)
 	ribltB, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	ribltA.InsertBatch("r-shared", "r-only-a")
-	ribltB.InsertBatch("r-shared", "r-only-b")
+	_, err = ribltA.InsertBatch("r-shared", "r-only-a")
+	require.NoError(t, err)
+	_, err = ribltB.InsertBatch("r-shared", "r-only-b")
+	require.NoError(t, err)
 	/// -------------------------------------------------------------------------------------
 
 	/// Naive stores ------------------------------------------------------------------------
@@ -602,8 +605,10 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	require.NoError(t, err)
 	naiveB, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	naiveA.InsertBatch("n-shared", "n-only-a")
-	naiveB.InsertBatch("n-shared", "n-only-b")
+	_, err = naiveA.InsertBatch("n-shared", "n-only-a")
+	require.NoError(t, err)
+	_, err = naiveB.InsertBatch("n-shared", "n-only-b")
+	require.NoError(t, err)
 	/// -------------------------------------------------------------------------------------
 
 	/// register engines --------------------------------------------------------------------
@@ -673,7 +678,8 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	// 2. Peer initiates with naive/1 against "store-riblt" (whose outbound default is riblt/1).
 	// Reconciliation with outbound protocol differing from inbound stores protocol ------------
 	// outbound riblt --> inbound naive store switches to riblt
-	ribltA.Insert("cross-proto-item")
+	_, _, err = ribltA.Insert("cross-proto-item")
+	require.NoError(t, err)
 	crossEngA, err := reconcile.NewEngine(ribltA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(), // naive negotiator
 		Codec:        reconcile.JSONCodec[string]{},
@@ -685,7 +691,8 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	require.NoError(t, err)
 	_, err = crossEngA.ReconcileWithPeer(ctx, addr)
 	require.NoError(t, err)
-	_, hasCross := ribltB.Contains("cross-proto-item")
+	_, hasCross, err := ribltB.Contains("cross-proto-item")
+	require.NoError(t, err)
 	assert.True(t, hasCross)
 	// -----------------------------------------------------------------------------------------
 }
@@ -712,8 +719,8 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 			if item == "stale-apply" {
 				return errors.Join(reconcile.ErrIgnore, errors.New("already superseded"))
 			}
-			storeB.Insert(item)
-			return nil
+			_, _, err := storeB.Insert(item)
+			return err
 		},
 		StoreID: "data",
 	})
@@ -741,18 +748,24 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 	assert.Equal(t, 4, sum.ItemsSent)
 	assert.Equal(t, 0, detB.Count(), "ErrIgnore must not trigger OnMisbehavior")
 	assert.Equal(t, 2, storeB.Size())
-	_, hasKeep1 := storeB.Contains("keep-1")
-	_, hasKeep2 := storeB.Contains("keep-2")
-	_, hasStaleVal := storeB.Contains("stale-val")
-	_, hasStaleApply := storeB.Contains("stale-apply")
+	_, hasKeep1, err := storeB.Contains("keep-1")
+	require.NoError(t, err)
+	_, hasKeep2, err := storeB.Contains("keep-2")
+	require.NoError(t, err)
+	_, hasStaleVal, err := storeB.Contains("stale-val")
+	require.NoError(t, err)
+	_, hasStaleApply, err := storeB.Contains("stale-apply")
+	require.NoError(t, err)
 	assert.True(t, hasKeep1)
 	assert.True(t, hasKeep2)
 	assert.False(t, hasStaleVal)
 	assert.False(t, hasStaleApply)
 
 	// Also verify ItemsIgnored counter on the initiator side when initiator ignores an item from B.
-	storeB.Insert("from-b-stale")
-	storeB.Insert("from-b-valid")
+	_, _, err = storeB.Insert("from-b-stale")
+	require.NoError(t, err)
+	_, _, err = storeB.Insert("from-b-valid")
+	require.NoError(t, err)
 	detA := &testutil.RecordingDetector[string]{}
 	engA2, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(),
@@ -763,8 +776,8 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 			if item == "from-b-stale" {
 				return errors.Join(reconcile.ErrIgnore, errors.New("stale"))
 			}
-			storeA.Insert(item)
-			return nil
+			_, _, err := storeA.Insert(item)
+			return err
 		},
 		StoreID: "data",
 	})
@@ -775,4 +788,133 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 	assert.Equal(t, 1, sum2.ItemsReceived)
 	assert.Equal(t, 1, sum2.ItemsIgnored)
 	assert.Equal(t, 0, detA.Count())
+}
+
+// failingStore wraps a ReverseIndexStore and injects controlled errors on Insert,
+// GetByDigest, or DigestsCopy to verify storage error propagation across Engine and ratelessIBLT.
+type failingStore[T any] struct {
+	digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]
+	insertErr      error
+	getByDigestErr error
+	digestsCopyErr error
+}
+
+func (f *failingStore[T]) Insert(elem T) (digestmaps.DigestSymbol, bool, error) {
+	if f.insertErr != nil {
+		return f.Digest(elem), false, f.insertErr
+	}
+	return f.ReverseIndexStore.Insert(elem)
+}
+
+func (f *failingStore[T]) GetByDigest(d digestmaps.DigestSymbol) (T, bool, error) {
+	if f.getByDigestErr != nil {
+		var zero T
+		return zero, false, f.getByDigestErr
+	}
+	return f.ReverseIndexStore.GetByDigest(d)
+}
+
+func (f *failingStore[T]) DigestsCopy() ([]digestmaps.DigestSymbol, error) {
+	if f.digestsCopyErr != nil {
+		return nil, f.digestsCopyErr
+	}
+	return f.ReverseIndexStore.DigestsCopy()
+}
+
+func TestEngine_StoreErrorPropagation(t *testing.T) {
+	t.Run("GetByDigest error aborts outbound transfer", func(t *testing.T) {
+		readErr := errors.New("disk read I/O error")
+		baseA := newTestStore(t, "item-a")
+		storeA := &failingStore[string]{ReverseIndexStore: baseA, getByDigestErr: readErr}
+		storeB := newTestStore(t)
+
+		engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+			Negotiator: naive.NewNegotiator(),
+			Codec:      reconcile.JSONCodec[string]{},
+			Auth:       reconcile.NoopAuthenticator,
+			Detector:   reconcile.AcceptAll[string](),
+			Applier:    testutil.InsertTestApplier(storeB),
+			StoreID:    "data",
+		})
+		require.NoError(t, err)
+		mux := reconcile.NewMux()
+		require.NoError(t, mux.RegisterStore("data", engB))
+		addr, cc := startLoopbackMux(t, mux)
+
+		engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+			Negotiator:   naive.NewNegotiator(),
+			Codec:        reconcile.JSONCodec[string]{},
+			ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
+			Detector:     reconcile.AcceptAll[string](),
+			Applier:      testutil.InsertTestApplier(storeA),
+			StoreID:      "data",
+		})
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err = engA.ReconcileWithPeer(ctx, addr)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, readErr)
+	})
+
+	t.Run("DigestsCopy error fails Phase 1 negotiation and WrapStore", func(t *testing.T) {
+		scanErr := errors.New("corrupted digest index")
+		baseA := newTestStore(t, "item-a")
+		storeA := &failingStore[string]{ReverseIndexStore: baseA, digestsCopyErr: scanErr}
+
+		// ratelessIBLT.WrapStore must propagate DigestsCopy errors during sketch init.
+		_, err := ratelessIBLT.WrapStore(storeA, 64)
+		require.ErrorIs(t, err, scanErr)
+
+		storeB := newTestStore(t)
+		engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+			Negotiator: naive.NewNegotiator(),
+			Codec:      reconcile.JSONCodec[string]{},
+			Auth:       reconcile.NoopAuthenticator,
+			Detector:   reconcile.AcceptAll[string](),
+			Applier:    testutil.InsertTestApplier(storeB),
+			StoreID:    "data",
+		})
+		require.NoError(t, err)
+		mux := reconcile.NewMux()
+		require.NoError(t, mux.RegisterStore("data", engB))
+		addr, cc := startLoopbackMux(t, mux)
+
+		engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+			Negotiator:   naive.NewNegotiator(),
+			Codec:        reconcile.JSONCodec[string]{},
+			ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
+			Detector:     reconcile.AcceptAll[string](),
+			Applier:      testutil.InsertTestApplier(storeA),
+			StoreID:      "data",
+		})
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err = engA.ReconcileWithPeer(ctx, addr)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, scanErr)
+	})
+
+	t.Run("Insert error preserves ratelessIBLT sketch and fingerprint", func(t *testing.T) {
+		writeErr := errors.New("disk full: ENOSPC")
+		base := newTestStore(t, "existing")
+		failing := &failingStore[string]{ReverseIndexStore: base, insertErr: writeErr}
+		ribltStore, err := ratelessIBLT.WrapStore(failing, 64)
+		require.NoError(t, err)
+
+		fpBefore := ribltStore.Fingerprint()
+		sketchBefore := ribltStore.SnapshotSketch()
+
+		_, added, err := ribltStore.Insert("new-item")
+		require.ErrorIs(t, err, writeErr)
+		assert.False(t, added)
+		assert.Equal(t, fpBefore, ribltStore.Fingerprint())
+		assert.Equal(t, sketchBefore, ribltStore.SnapshotSketch())
+		assert.Equal(t, 1, ribltStore.Size())
+	})
 }

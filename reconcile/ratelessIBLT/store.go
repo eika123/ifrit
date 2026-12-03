@@ -1,6 +1,8 @@
 package ratelessIBLT
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -24,12 +26,16 @@ type Store[T any, S Symbol[S]] struct {
 	sketch riblt.Sketch[S]
 }
 
-func NewRatelessIBLTStore[T any, S Symbol[S]](base digestmaps.ReverseIndexStore[T, S], sketchSize int) *Store[T, S] {
+func NewRatelessIBLTStore[T any, S Symbol[S]](base digestmaps.ReverseIndexStore[T, S], sketchSize int) (*Store[T, S], error) {
 	var sketch riblt.Sketch[S]
 	if sketchSize > 0 {
 		sketch = make(riblt.Sketch[S], sketchSize)
 		if base != nil {
-			for _, d := range base.DigestsCopy() {
+			digests, err := base.DigestsCopy()
+			if err != nil {
+				return nil, fmt.Errorf("ratelessIBLT: initialize sketch from store: %w", err)
+			}
+			for _, d := range digests {
 				sketch.AddSymbol(d)
 			}
 		}
@@ -37,27 +43,33 @@ func NewRatelessIBLTStore[T any, S Symbol[S]](base digestmaps.ReverseIndexStore[
 	return &Store[T, S]{
 		ReverseIndexStore: base,
 		sketch:            sketch,
-	}
+	}, nil
 }
 
-func (s *Store[T, S]) Insert(elem T) (S, bool) {
+func (s *Store[T, S]) Insert(elem T) (S, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	digest, added := s.ReverseIndexStore.Insert(elem)
+	digest, added, err := s.ReverseIndexStore.Insert(elem)
+	if err != nil {
+		return digest, false, err
+	}
 	if added && len(s.sketch) > 0 {
 		s.sketch.AddSymbol(digest)
 	}
-	return digest, added
+	return digest, added, nil
 }
 
-func (s *Store[T, S]) InsertBatch(elems ...T) int {
+func (s *Store[T, S]) InsertBatch(elems ...T) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	addedCount := 0
 	for _, elem := range elems {
-		digest, added := s.ReverseIndexStore.Insert(elem)
+		digest, added, err := s.ReverseIndexStore.Insert(elem)
+		if err != nil {
+			return addedCount, err
+		}
 		if added {
 			if len(s.sketch) > 0 {
 				s.sketch.AddSymbol(digest)
@@ -65,18 +77,27 @@ func (s *Store[T, S]) InsertBatch(elems ...T) int {
 			addedCount++
 		}
 	}
-	return addedCount
+	return addedCount, nil
 }
 
 // Copy returns an independent deep clone preserving both the underlying set and the RIBLT sketch.
-func (s *Store[T, S]) Copy() digestmaps.ReverseIndexStore[T, S] {
+// Returns an error if the underlying store does not implement digestmaps.CloneableStore.
+func (s *Store[T, S]) Copy() (digestmaps.ReverseIndexStore[T, S], error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return &Store[T, S]{
-		ReverseIndexStore: s.ReverseIndexStore.Copy(),
-		sketch:            slices.Clone(s.sketch),
+	cloneable, ok := s.ReverseIndexStore.(digestmaps.CloneableStore[T, S])
+	if !ok {
+		return nil, errors.New("ratelessIBLT: underlying store is not cloneable")
 	}
+	baseCopy, err := cloneable.Copy()
+	if err != nil {
+		return nil, err
+	}
+	return &Store[T, S]{
+		ReverseIndexStore: baseCopy,
+		sketch:            slices.Clone(s.sketch),
+	}, nil
 }
 
 func (s *Store[T, S]) SnapshotSketch() riblt.Sketch[S] {
@@ -89,20 +110,28 @@ func (s *Store[T, S]) SnapshotSketch() riblt.Sketch[S] {
 	return slices.Clone(s.sketch)
 }
 
-func (s *Store[T, S]) MakeEncoder() riblt.Encoder[S] {
+func (s *Store[T, S]) MakeEncoder() (riblt.Encoder[S], error) {
+	digests, err := s.DigestsCopy()
+	if err != nil {
+		return riblt.Encoder[S]{}, fmt.Errorf("ratelessIBLT: make encoder: %w", err)
+	}
 	enc := riblt.Encoder[S]{}
-	for _, d := range s.DigestsCopy() {
+	for _, d := range digests {
 		enc.AddSymbol(d)
 	}
-	return enc
+	return enc, nil
 }
 
-func (s *Store[T, S]) MakeDecoder() riblt.Decoder[S] {
+func (s *Store[T, S]) MakeDecoder() (riblt.Decoder[S], error) {
+	digests, err := s.DigestsCopy()
+	if err != nil {
+		return riblt.Decoder[S]{}, fmt.Errorf("ratelessIBLT: make decoder: %w", err)
+	}
 	dec := riblt.Decoder[S]{}
-	for _, d := range s.DigestsCopy() {
+	for _, d := range digests {
 		dec.AddSymbol(d)
 	}
-	return dec
+	return dec, nil
 }
 
 // ReconcilableStore implements reconcile.Store[T] over a ratelessIBLT-backed Store.
@@ -119,19 +148,23 @@ func NewReconcilableStore[T any](hasher digestmaps.Hasher[T, digestmaps.DigestSy
 	if err != nil {
 		return nil, err
 	}
-	return WrapStore(base, sketchSize...), nil
+	return WrapStore(base, sketchSize...)
 }
 
 // WrapStore wraps an existing ReverseIndexStore in a ReconcilableStore.
 // sketchSize is optional and defaults to DefaultSketchSize when omitted or <= 0.
-func WrapStore[T any](base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], sketchSize ...int) *ReconcilableStore[T] {
+func WrapStore[T any](base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], sketchSize ...int) (*ReconcilableStore[T], error) {
 	size := DefaultSketchSize
 	if len(sketchSize) > 0 && sketchSize[0] > 0 {
 		size = sketchSize[0]
 	}
-	return &ReconcilableStore[T]{
-		Store: NewRatelessIBLTStore(base, size),
+	st, err := NewRatelessIBLTStore(base, size)
+	if err != nil {
+		return nil, err
 	}
+	return &ReconcilableStore[T]{
+		Store: st,
+	}, nil
 }
 
 // Negotiator returns the default RIBLT Phase 1 Negotiator.
@@ -140,16 +173,24 @@ func (s *ReconcilableStore[T]) Negotiator() reconcile.Negotiator {
 }
 
 // Copy returns an independent deep clone wrapped in a ReconcilableStore.
-func (s *ReconcilableStore[T]) Copy() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
+func (s *ReconcilableStore[T]) Copy() (digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], error) {
 	s.Store.mu.RLock()
 	defer s.Store.mu.RUnlock()
 
+	cloneable, ok := s.Store.ReverseIndexStore.(digestmaps.CloneableStore[T, digestmaps.DigestSymbol])
+	if !ok {
+		return nil, errors.New("ratelessIBLT: underlying store is not cloneable")
+	}
+	baseCopy, err := cloneable.Copy()
+	if err != nil {
+		return nil, err
+	}
 	return &ReconcilableStore[T]{
 		Store: &Store[T, digestmaps.DigestSymbol]{
-			ReverseIndexStore: s.Store.ReverseIndexStore.Copy(),
+			ReverseIndexStore: baseCopy,
 			sketch:            slices.Clone(s.Store.sketch),
 		},
-	}
+	}, nil
 }
 
 // KeyedReconcilableStore implements both reconcile.Store[digestmaps.Item[K, T]] and
@@ -170,7 +211,7 @@ func NewKeyedReconcilableStore[K comparable, T any](
 	if err != nil {
 		return nil, err
 	}
-	return WrapKeyedStore(base, sketchSize...), nil
+	return WrapKeyedStore(base, sketchSize...)
 }
 
 // WrapKeyedStore wraps an existing KeyedReverseIndexStore in a KeyedReconcilableStore.
@@ -178,15 +219,19 @@ func NewKeyedReconcilableStore[K comparable, T any](
 func WrapKeyedStore[K comparable, T any](
 	base digestmaps.KeyedReverseIndexStore[K, T, digestmaps.DigestSymbol],
 	sketchSize ...int,
-) *KeyedReconcilableStore[K, T] {
-	return &KeyedReconcilableStore[K, T]{
-		ReconcilableStore: WrapStore(base, sketchSize...),
-		keyed:             base,
+) (*KeyedReconcilableStore[K, T], error) {
+	rs, err := WrapStore(base, sketchSize...)
+	if err != nil {
+		return nil, err
 	}
+	return &KeyedReconcilableStore[K, T]{
+		ReconcilableStore: rs,
+		keyed:             base,
+	}, nil
 }
 
 // GetByKey retrieves all items currently stored under key.
-func (s *KeyedReconcilableStore[K, T]) GetByKey(key K) ([]digestmaps.Item[K, T], bool) {
+func (s *KeyedReconcilableStore[K, T]) GetByKey(key K) ([]digestmaps.Item[K, T], bool, error) {
 	return s.keyed.GetByKey(key)
 }
 
@@ -196,11 +241,22 @@ func (s *KeyedReconcilableStore[K, T]) ContainsKey(key K) bool {
 }
 
 // Copy returns an independent deep clone wrapped in a KeyedReconcilableStore.
-func (s *KeyedReconcilableStore[K, T]) Copy() digestmaps.ReverseIndexStore[digestmaps.Item[K, T], digestmaps.DigestSymbol] {
+func (s *KeyedReconcilableStore[K, T]) Copy() (digestmaps.ReverseIndexStore[digestmaps.Item[K, T], digestmaps.DigestSymbol], error) {
 	s.Store.mu.RLock()
 	defer s.Store.mu.RUnlock()
 
-	baseCopy := s.keyed.Copy().(digestmaps.KeyedReverseIndexStore[K, T, digestmaps.DigestSymbol])
+	cloneable, ok := s.keyed.(digestmaps.CloneableStore[digestmaps.Item[K, T], digestmaps.DigestSymbol])
+	if !ok {
+		return nil, errors.New("ratelessIBLT: underlying keyed store is not cloneable")
+	}
+	cpRaw, err := cloneable.Copy()
+	if err != nil {
+		return nil, err
+	}
+	baseCopy, ok := cpRaw.(digestmaps.KeyedReverseIndexStore[K, T, digestmaps.DigestSymbol])
+	if !ok {
+		return nil, errors.New("ratelessIBLT: cloned store does not implement KeyedReverseIndexStore")
+	}
 	return &KeyedReconcilableStore[K, T]{
 		ReconcilableStore: &ReconcilableStore[digestmaps.Item[K, T]]{
 			Store: &Store[digestmaps.Item[K, T], digestmaps.DigestSymbol]{
@@ -209,7 +265,7 @@ func (s *KeyedReconcilableStore[K, T]) Copy() digestmaps.ReverseIndexStore[diges
 			},
 		},
 		keyed: baseCopy,
-	}
+	}, nil
 }
 
 //////// 	Needed for future implementation of					///////////////////
@@ -217,40 +273,42 @@ func (s *KeyedReconcilableStore[K, T]) Copy() digestmaps.ReverseIndexStore[diges
 //////// 	Also used in core/discovery/view.go for testing 	///////////////////
 
 // Remove deletes elem from the underlying store (if mutable) and updates the RIBLT sketch.
-func (s *Store[T, S]) Remove(elem T) bool {
+func (s *Store[T, S]) Remove(elem T) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	m, ok := s.ReverseIndexStore.(digestmaps.MutableReverseIndexStore[T, S])
 	if !ok {
-		return false
+		return false, nil
 	}
 	digest := s.ReverseIndexStore.Digest(elem)
-	if !m.Remove(elem) {
-		return false
+	removed, err := m.Remove(elem)
+	if err != nil || !removed {
+		return false, err
 	}
 	if len(s.sketch) > 0 {
 		s.sketch.RemoveSymbol(digest)
 	}
-	return true
+	return true, nil
 }
 
 // RemoveByDigest deletes the item matching digest (if mutable) and updates the RIBLT sketch.
-func (s *Store[T, S]) RemoveByDigest(digest S) bool {
+func (s *Store[T, S]) RemoveByDigest(digest S) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	m, ok := s.ReverseIndexStore.(digestmaps.MutableReverseIndexStore[T, S])
 	if !ok {
-		return false
+		return false, nil
 	}
-	if !m.RemoveByDigest(digest) {
-		return false
+	removed, err := m.RemoveByDigest(digest)
+	if err != nil || !removed {
+		return false, err
 	}
 	if len(s.sketch) > 0 {
 		s.sketch.RemoveSymbol(digest)
 	}
-	return true
+	return true, nil
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////

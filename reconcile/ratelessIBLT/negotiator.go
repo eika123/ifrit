@@ -151,20 +151,28 @@ type plainSetSketchAdapter struct {
 
 func (a plainSetSketchAdapter) SnapshotSketch() riblt.Sketch[digestmaps.DigestSymbol] { return nil }
 
-func (a plainSetSketchAdapter) MakeEncoder() riblt.Encoder[digestmaps.DigestSymbol] {
+func (a plainSetSketchAdapter) MakeEncoder() (riblt.Encoder[digestmaps.DigestSymbol], error) {
+	digests, err := a.set.DigestsCopy()
+	if err != nil {
+		return riblt.Encoder[digestmaps.DigestSymbol]{}, fmt.Errorf("ratelessIBLT: list digests for encoder: %w", err)
+	}
 	enc := riblt.Encoder[digestmaps.DigestSymbol]{}
-	for _, d := range a.set.DigestsCopy() {
+	for _, d := range digests {
 		enc.AddSymbol(d)
 	}
-	return enc
+	return enc, nil
 }
 
-func (a plainSetSketchAdapter) MakeDecoder() riblt.Decoder[digestmaps.DigestSymbol] {
+func (a plainSetSketchAdapter) MakeDecoder() (riblt.Decoder[digestmaps.DigestSymbol], error) {
+	digests, err := a.set.DigestsCopy()
+	if err != nil {
+		return riblt.Decoder[digestmaps.DigestSymbol]{}, fmt.Errorf("ratelessIBLT: list digests for decoder: %w", err)
+	}
 	dec := riblt.Decoder[digestmaps.DigestSymbol]{}
-	for _, d := range a.set.DigestsCopy() {
+	for _, d := range digests {
 		dec.AddSymbol(d)
 	}
-	return dec
+	return dec, nil
 }
 
 // sketchStoreFor adapts the protocol-agnostic reconcile.Set to SketchStore:

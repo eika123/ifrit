@@ -30,22 +30,29 @@ func TestKeyedReconcilableStore_InterfaceLookupSketchAndCopy(t *testing.T) {
 
 	item1 := digestmaps.Item[string, string]{Key: "a", Value: "v1"}
 	item2 := digestmaps.Item[string, string]{Key: "a", Value: "v2"}
-	store.InsertBatch(item1, item2)
+	_, err = store.InsertBatch(item1, item2)
+	require.NoError(t, err)
 
 	assert.True(t, store.ContainsKey("a"))
-	got, ok := store.GetByKey("a")
+	got, ok, err := store.GetByKey("a")
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.ElementsMatch(t, []digestmaps.Item[string, string]{item1, item2}, got)
 	assert.NotNil(t, store.SnapshotSketch())
 	assert.NotNil(t, store.Negotiator())
 
 	// Copy preserves keyed interface and independent sketch/index state.
-	cp := store.Copy().(*KeyedReconcilableStore[string, string])
+	cpAny, err := store.Copy()
+	require.NoError(t, err)
+	cp, ok := cpAny.(*KeyedReconcilableStore[string, string])
+	require.True(t, ok)
 	assert.Equal(t, store.Fingerprint(), cp.Fingerprint())
 
-	store.Insert(digestmaps.Item[string, string]{Key: "b", Value: "v3"})
+	_, _, err = store.Insert(digestmaps.Item[string, string]{Key: "b", Value: "v3"})
+	require.NoError(t, err)
 	assert.False(t, cp.ContainsKey("b"))
-	cpGot, ok := cp.GetByKey("a")
+	cpGot, ok, err := cp.GetByKey("a")
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.ElementsMatch(t, []digestmaps.Item[string, string]{item1, item2}, cpGot)
 }

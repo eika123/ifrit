@@ -43,7 +43,9 @@ func (n *Node) applyVerifiedCert(item *pki.Certificate, cert *x509.Certificate) 
 	if n.view == nil || n.view.CertStore() == nil {
 		return errors.New("cert store is not initialized")
 	}
-	n.view.CertStore().Insert(item)
+	if _, _, err := n.view.CertStore().Insert(item); err != nil {
+		return err
+	}
 	if !n.view.Exists(string(cert.SubjectKeyId)) {
 		return n.evalValidCertificate(cert)
 	}
@@ -98,7 +100,9 @@ func (n *Node) applyVerifiedAccusation(rawAcc *discovery.Accusation, accuser *di
 	if rawAcc == nil {
 		return errInvalidSignature
 	}
-	n.view.AccusationStore().Insert(rawAcc)
+	if _, _, err := n.view.AccusationStore().Insert(rawAcc); err != nil {
+		return err
+	}
 
 	accusedID := rawAcc.Accused()
 	var accused *discovery.Peer
@@ -171,7 +175,9 @@ func (node *Node) applyVerifiedNote(rawNote *discovery.Note, peer *discovery.Pee
 		return nil
 	}
 	if node.view.NoteStore() != nil {
-		node.view.NoteStore().Insert(rawNote)
+		if _, _, err := node.view.NoteStore().Insert(rawNote); err != nil {
+			return err
+		}
 	}
 	if node.view.HasNote(peer.Id, rawNote.Epoch()) {
 		return errOldNote
@@ -274,12 +280,12 @@ func (n *Node) promotePendingAccusationsForPeer(id string) {
 	if n.view.AccusationStore() == nil {
 		return
 	}
-	for _, acc := range n.view.AccusationStore().Elements() {
+	if err := n.view.AccusationStore().ForEach(func(acc *discovery.Accusation) error {
 		if acc == nil {
-			continue
+			return nil
 		}
 		if acc.Accused() != id && acc.Accuser() != id {
-			continue
+			return nil
 		}
 
 		accId := acc.Accused()
@@ -289,24 +295,27 @@ func (n *Node) promotePendingAccusationsForPeer(id string) {
 		if accuserId == n.self.Id {
 			accuser = n.self
 		} else if accuser == nil {
-			continue
+			return nil
 		}
 
 		accused := n.view.Peer(accId)
 		if accId == n.self.Id {
 			accused = n.self
 		} else if accused == nil {
-			continue
+			return nil
 		}
 
 		if _, ok := n.view.ActiveNote(accId); !ok {
-			continue
+			return nil
 		}
 
 		// AccusationStore only contains accusations whose signature was already verified on ingress.
 		if err := n.promoteVerifiedAccusation(acc, accuser, accused); err != nil && err != errAccAlreadyExists {
 			log.Debug("Failed to promote pending accusation", "err", err, "accused", accId, "accuser", accuserId)
 		}
+		return nil
+	}); err != nil {
+		log.Error("promotePendingAccusationsForPeer failed", "peer", id, "err", err)
 	}
 }
 
@@ -506,14 +515,17 @@ func (n *Node) promotePendingServiceNotesForPeer(id string) {
 	if n.view == nil || n.view.ServiceStore() == nil || n.view.ServiceDirectory() == nil {
 		return
 	}
-	for _, note := range n.view.ServiceStore().Elements() {
+	if err := n.view.ServiceStore().ForEach(func(note *discovery.ServiceNote) error {
 		if note == nil || note.Id() != id {
-			continue
+			return nil
 		}
 		if err := n.validateServiceNote(note); err != nil {
-			continue
+			return nil
 		}
 		n.view.ServiceDirectory().PromoteServiceNote(note, n.livePeerLookup)
+		return nil
+	}); err != nil {
+		log.Error("promotePendingServiceNotesForPeer failed", "peer", id, "err", err)
 	}
 }
 
@@ -521,22 +533,25 @@ func (n *Node) promotePendingServiceAccusationsForPeer(id string) {
 	if n.view == nil || n.view.ServiceAccusationStore() == nil || n.view.ServiceDirectory() == nil {
 		return
 	}
-	for _, acc := range n.view.ServiceAccusationStore().Elements() {
+	if err := n.view.ServiceAccusationStore().ForEach(func(acc *discovery.ServiceAccusation) error {
 		if acc == nil || (acc.Accused() != id && acc.Accuser() != id) {
-			continue
+			return nil
 		}
 		if err := n.validateServiceAccusation(acc); err != nil {
-			continue
+			return nil
 		}
 		isSelf, err := n.view.ServiceDirectory().ValidateAndPromoteAccusation(acc, n.livePeerLookup)
 		if err != nil {
-			continue
+			return nil
 		}
 		if isSelf {
 			if _, _, rebErr := n.view.ServiceDirectory().ShouldRebutService(n.cs, acc.ServiceID(), acc.ServiceVersion()); rebErr != nil {
 				log.Error("failed to rebut service accusation", "service", acc.ServiceID(), "err", rebErr)
 			}
 		}
+		return nil
+	}); err != nil {
+		log.Error("promotePendingServiceAccusationsForPeer failed", "peer", id, "err", err)
 	}
 }
 

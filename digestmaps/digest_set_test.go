@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"sync"
@@ -69,7 +70,8 @@ func TestDigestSet_BasicOperationsAndGetByDigest(t *testing.T) {
 	u1 := userItem{UserID: "u1", FirstName: "Alice"}
 	u2 := userItem{UserID: "u2", FirstName: "Bob"}
 
-	added := s.InsertBatch(u1, u2)
+	added, err := s.InsertBatch(u1, u2)
+	require.NoError(t, err)
 	assert.Equal(t, 2, added)
 	assert.Equal(t, 2, s.Size())
 	assert.False(t, s.Empty())
@@ -77,16 +79,19 @@ func TestDigestSet_BasicOperationsAndGetByDigest(t *testing.T) {
 	d1 := hasher(u1)
 	d2 := hasher(u2)
 
-	got1FromContains, found1 := s.Contains(u1)
+	got1FromContains, found1, err := s.Contains(u1)
+	require.NoError(t, err)
 	assert.True(t, found1)
 	assert.Equal(t, u1, got1FromContains)
 	assert.True(t, s.ContainsDigest(d1))
 
-	got1, found := s.GetByDigest(d1)
+	got1, found, err := s.GetByDigest(d1)
+	require.NoError(t, err)
 	assert.True(t, found)
 	assert.Equal(t, u1, got1)
 
-	got2, found := s.GetByDigest(d2)
+	got2, found, err := s.GetByDigest(d2)
+	require.NoError(t, err)
 	assert.True(t, found)
 	assert.Equal(t, u2, got2)
 
@@ -95,27 +100,33 @@ func TestDigestSet_BasicOperationsAndGetByDigest(t *testing.T) {
 	assert.Equal(t, expectedFP, s.Fingerprint())
 
 	// Deletion
-	removed := s.Remove(u1)
+	removed, err := s.Remove(u1)
+	require.NoError(t, err)
 	assert.True(t, removed)
 	assert.Equal(t, 1, s.Size())
 	assert.Equal(t, d2, s.Fingerprint())
 
-	_, found = s.GetByDigest(d1)
+	_, found, err = s.GetByDigest(d1)
+	require.NoError(t, err)
 	assert.False(t, found)
 
 	// Batch GetByDigests test
-	s.Insert(u1) // s now contains u1 and u2
-	elems, allFound := s.GetByDigests([]digestmaps.DigestSymbol{d1, d2})
+	_, _, err = s.Insert(u1) // s now contains u1 and u2
+	require.NoError(t, err)
+	elems, allFound, err := s.GetByDigests([]digestmaps.DigestSymbol{d1, d2})
+	require.NoError(t, err)
 	assert.True(t, allFound)
 	assert.ElementsMatch(t, []userItem{u1, u2}, elems)
 
 	// Partial find
-	elems, allFound = s.GetByDigests([]digestmaps.DigestSymbol{d1, 99999})
+	elems, allFound, err = s.GetByDigests([]digestmaps.DigestSymbol{d1, 99999})
+	require.NoError(t, err)
 	assert.False(t, allFound)
 	assert.Equal(t, []userItem{u1}, elems)
 
 	// Empty input
-	elems, allFound = s.GetByDigests(nil)
+	elems, allFound, err = s.GetByDigests(nil)
+	require.NoError(t, err)
 	assert.True(t, allFound)
 	assert.Nil(t, elems)
 }
@@ -220,16 +231,19 @@ func TestDigestSet_ByteArrayFastPathAndStoreIntegration(t *testing.T) {
 	store, err := digestmaps.NewDigestSet(hasher)
 	require.NoError(t, err)
 
-	added := store.InsertBatch(blobA, blobB)
+	added, err := store.InsertBatch(blobA, blobB)
+	require.NoError(t, err)
 	assert.Equal(t, 2, added)
 	assert.Equal(t, 2, store.Size())
 	assert.Equal(t, digestA.XOR(digestB), store.Fingerprint())
 
-	gotA, found := store.GetByDigest(digestA)
+	gotA, found, err := store.GetByDigest(digestA)
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, blobA, gotA)
 
-	gotB, found := store.GetByDigest(digestB)
+	gotB, found, err := store.GetByDigest(digestB)
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, blobB, gotB)
 
@@ -256,14 +270,52 @@ func TestDigestSet_CopyAndIsolation(t *testing.T) {
 	s, err := digestmaps.NewDigestSet(hasher)
 	require.NoError(t, err)
 
-	s.InsertBatch("a", "b")
-	cp := s.Copy()
+	_, err = s.InsertBatch("a", "b")
+	require.NoError(t, err)
+	cloneable, ok := s.(digestmaps.CloneableStore[string, digestmaps.DigestSymbol])
+	require.True(t, ok)
+	cp, err := cloneable.Copy()
+	require.NoError(t, err)
 
-	s.InsertBatch("c")
+	_, err = s.InsertBatch("c")
+	require.NoError(t, err)
 	assert.Equal(t, 3, s.Size())
 	assert.Equal(t, 2, cp.Size())
-	_, foundC := cp.Contains("c")
+	_, foundC, err := cp.Contains("c")
+	require.NoError(t, err)
 	assert.False(t, foundC)
+}
+
+func TestDigestSet_ForEachAndCollect(t *testing.T) {
+	hasher := digestmaps.MustDefaultHasher[string]()
+	s, err := digestmaps.NewDigestSet(hasher)
+	require.NoError(t, err)
+
+	_, err = s.InsertBatch("a", "b", "c", "d")
+	require.NoError(t, err)
+
+	all, err := digestmaps.Collect(s)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a", "b", "c", "d"}, all)
+
+	// ErrStopIteration stops cleanly without error.
+	seen := 0
+	err = s.ForEach(func(_ string) error {
+		seen++
+		if seen == 2 {
+			return digestmaps.ErrStopIteration
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, seen)
+
+	// Custom errors propagate cleanly.
+	boom := errors.New("boom")
+	err = s.ForEach(func(_ string) error {
+		return boom
+	})
+	assert.ErrorIs(t, err, boom)
 }
 
 func TestDigestSet_JSONSerialization(t *testing.T) {
@@ -271,7 +323,8 @@ func TestDigestSet_JSONSerialization(t *testing.T) {
 	s, err := digestmaps.NewDigestSet(hasher)
 	require.NoError(t, err)
 
-	s.InsertBatch("item1", "item2")
+	_, err = s.InsertBatch("item1", "item2")
+	require.NoError(t, err)
 	data, err := json.Marshal(s)
 	require.NoError(t, err)
 
@@ -295,10 +348,13 @@ func TestDigestSet_ConcurrentAccess(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			item := fmt.Sprintf("worker-%d", id)
-			s.InsertBatch(item)
+			_, err := s.InsertBatch(item)
+			assert.NoError(t, err)
 			_ = s.Fingerprint()
-			_, _ = s.Contains(item)
-			_ = s.Elements()
+			_, _, err = s.Contains(item)
+			assert.NoError(t, err)
+			_, err = digestmaps.Collect(s)
+			assert.NoError(t, err)
 		}(i)
 	}
 	wg.Wait()
@@ -337,13 +393,15 @@ func TestDigestSet_InsertAndDigest(t *testing.T) {
 	assert.Equal(t, expectedDigest, s.Digest(item))
 
 	// Insert returns digest and newlyAdded=true
-	d, newlyAdded := s.Insert(item)
+	d, newlyAdded, err := s.Insert(item)
+	require.NoError(t, err)
 	assert.Equal(t, expectedDigest, d)
 	assert.True(t, newlyAdded)
 	assert.Equal(t, 1, s.Size())
 
 	// Re-inserting returns digest and newlyAdded=false
-	d2, newlyAdded2 := s.Insert(item)
+	d2, newlyAdded2, err := s.Insert(item)
+	require.NoError(t, err)
 	assert.Equal(t, expectedDigest, d2)
 	assert.False(t, newlyAdded2)
 	assert.Equal(t, 1, s.Size())
@@ -407,11 +465,13 @@ func TestCollectionHasher_EmptyAndNonLinear(t *testing.T) {
 	store, err := digestmaps.NewDigestSet(colHasher)
 	require.NoError(t, err)
 
-	d, newlyAdded := store.Insert(vv1)
+	d, newlyAdded, err := store.Insert(vv1)
+	require.NoError(t, err)
 	assert.True(t, newlyAdded)
 	assert.Equal(t, d1, d)
 
-	found, ok := store.GetByDigest(d1)
+	found, ok, err := store.GetByDigest(d1)
+	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, vv1.Fingerprint(), found.Fingerprint())
 }

@@ -527,8 +527,8 @@ func RegisterReconcilableDataStore[T any](
 		Auth:         n.reconcilerPeerAuth(),
 		Detector:     reconcile.AcceptAll[T](),
 		Applier: func(_ context.Context, item T) error {
-			store.Insert(item)
-			return nil
+			_, _, err := store.Insert(item)
+			return err
 		},
 		MaxItemBytes: syncCfg.MaxItemBytes,
 		Timeout:      syncCfg.Timeout,
@@ -680,7 +680,9 @@ func (n *Node) defaultControlReconcilerHooks() ControlReconcilerHooks {
 				return fmt.Errorf("%w: self service note", reconcile.ErrIgnore)
 			}
 			if n.view.ServiceStore() != nil {
-				n.view.ServiceStore().Insert(item)
+				if _, _, err := n.view.ServiceStore().Insert(item); err != nil {
+					return fmt.Errorf("insert service note: %w", err)
+				}
 			}
 			if n.view.ServiceDirectory() != nil {
 				if promoted := n.view.ServiceDirectory().PromoteServiceNote(item, n.livePeerLookup); promoted {
@@ -697,7 +699,9 @@ func (n *Node) defaultControlReconcilerHooks() ControlReconcilerHooks {
 				return discovery.ErrNilServiceAccusation
 			}
 			if n.view.ServiceAccusationStore() != nil {
-				n.view.ServiceAccusationStore().Insert(item)
+				if _, _, err := n.view.ServiceAccusationStore().Insert(item); err != nil {
+					return fmt.Errorf("insert service accusation: %w", err)
+				}
 			}
 			if n.view.ServiceDirectory() == nil {
 				return nil

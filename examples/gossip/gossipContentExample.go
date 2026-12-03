@@ -136,7 +136,10 @@ func (a *application) addRandomUser() {
 	log.Info("Created new local user", "id", userID, "added_by", newUser.AddedBy)
 
 	// Insert handles mathematical insertion and deduplication
-	a.store.Insert(newUser)
+	if _, _, err := a.store.Insert(newUser); err != nil {
+		log.Error("Failed to insert local user", "id", userID, "err", err)
+		return
+	}
 
 	log.Info("Current store elements count", "size", a.store.Size())
 }

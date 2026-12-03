@@ -228,8 +228,8 @@ func RegisterServiceStore[T any](
 		Auth:         n.reconcilerPeerAuth(),
 		Detector:     reconcile.AcceptAll[T](),
 		Applier: func(_ context.Context, item T) error {
-			store.Insert(item)
-			return nil
+			_, _, err := store.Insert(item)
+			return err
 		},
 		MaxItemBytes: syncCfg.MaxItemBytes,
 		Timeout:      syncCfg.Timeout,

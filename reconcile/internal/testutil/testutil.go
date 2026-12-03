@@ -31,8 +31,8 @@ const (
 // item directly into store without additional semantic checks.
 func InsertTestApplier[T any](store digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) reconcile.ItemApplier[T] {
 	return func(_ context.Context, item T) error {
-		store.Insert(item)
-		return nil
+		_, _, err := store.Insert(item)
+		return err
 	}
 }
 

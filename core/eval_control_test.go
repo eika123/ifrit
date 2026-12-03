@@ -29,7 +29,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.NoError(suite.T(), node.evalNote(validPb))
 
 	rawValid := discovery.NoteFromPb(validPb)
-	stored, found := node.view.NoteStore().Contains(rawValid)
+	stored, found, err := node.view.NoteStore().Contains(rawValid)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Valid note must be present in NoteStore")
 	require.Equal(suite.T(), rawValid.Epoch(), stored.Epoch())
 	activeNote, found := node.view.ActiveNote(p.Id)
@@ -44,7 +45,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.Error(suite.T(), node.evalNote(badSigPb))
 
 	rawBadSig := discovery.NoteFromPb(badSigPb)
-	_, found = node.view.NoteStore().Contains(rawBadSig)
+	_, found, err = node.view.NoteStore().Contains(rawBadSig)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Note with invalid signature MUST NOT be ingested into NoteStore")
 	activeNote, found = node.view.ActiveNote(p.Id)
 	require.True(suite.T(), found)
@@ -55,7 +57,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.Error(suite.T(), node.evalNote(unknownPb))
 
 	rawUnknown := discovery.NoteFromPb(unknownPb)
-	_, found = node.view.NoteStore().Contains(rawUnknown)
+	_, found, err = node.view.NoteStore().Contains(rawUnknown)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Note from unknown peer MUST NOT be ingested into NoteStore")
 
 	// 4. Note with invalid mask (violates Byzantine threshold): MUST NOT be stored in NoteStore
@@ -63,7 +66,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.Error(suite.T(), node.evalNote(badMaskPb))
 
 	rawBadMask := discovery.NoteFromPb(badMaskPb)
-	_, found = node.view.NoteStore().Contains(rawBadMask)
+	_, found, err = node.view.NoteStore().Contains(rawBadMask)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Note with invalid mask MUST NOT be ingested into NoteStore")
 
 	// 5. Stale / Older epoch note with VALID signature: MUST be stored in NoteStore, but peer active note stays at epoch 2
@@ -71,7 +75,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.ErrorIs(suite.T(), node.evalNote(stalePb), errOldNote)
 
 	rawStale := discovery.NoteFromPb(stalePb)
-	_, found = node.view.NoteStore().Contains(rawStale)
+	_, found, err = node.view.NoteStore().Contains(rawStale)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Stale epoch note with valid signature MUST be ingested into NoteStore")
 	activeNote, found = node.view.ActiveNote(p.Id)
 	require.True(suite.T(), found)
@@ -86,7 +91,8 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.Error(suite.T(), node.evalNote(unsignedPb))
 
 	rawUnsigned := discovery.NoteFromPb(unsignedPb)
-	_, found = node.view.NoteStore().Contains(rawUnsigned)
+	_, found, err = node.view.NoteStore().Contains(rawUnsigned)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Unsigned/corrupt note MUST NOT be ingested into NoteStore")
 
 	// 7. Idempotence: Duplicate note insertion preserves NoteStore fingerprint
@@ -113,7 +119,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{validAccPb})
 
 	rawValid := discovery.AccusationFromPb(validAccPb)
-	stored, found := node.view.AccusationStore().Contains(rawValid)
+	stored, found, err := node.view.AccusationStore().Contains(rawValid)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Valid accusation must be stored in AccusationStore")
 	require.Equal(suite.T(), rawValid.Epoch(), stored.Epoch())
 	fpAfterValid := node.view.AccusationStore().Fingerprint()
@@ -125,7 +132,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{badSigAccPb})
 
 	rawBadSig := discovery.AccusationFromPb(badSigAccPb)
-	_, found = node.view.AccusationStore().Contains(rawBadSig)
+	_, found, err = node.view.AccusationStore().Contains(rawBadSig)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Accusation with invalid signature MUST NOT be ingested into AccusationStore")
 
 	// 3. Accusation targeting unknown peer (from valid accuser): MUST be ingested into AccusationStore as orphaned
@@ -133,7 +141,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{unknownAccPb})
 
 	rawUnknown := discovery.AccusationFromPb(unknownAccPb)
-	_, found = node.view.AccusationStore().Contains(rawUnknown)
+	_, found, err = node.view.AccusationStore().Contains(rawUnknown)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Accusation targeting unknown peer from valid accuser MUST be ingested into AccusationStore")
 
 	// 4. Accusation from unknown accuser: MUST NOT be ingested into AccusationStore
@@ -141,7 +150,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{unknownAccuserPb})
 
 	rawUnknownAccuser := discovery.AccusationFromPb(unknownAccuserPb)
-	_, found = node.view.AccusationStore().Contains(rawUnknownAccuser)
+	_, found, err = node.view.AccusationStore().Contains(rawUnknownAccuser)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Accusation from unknown accuser MUST NOT be ingested into AccusationStore")
 
 	// 5. Accusation targeting mismatched epoch: MUST be ingested into AccusationStore (valid accuser)
@@ -149,7 +159,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{mismatchedEpochPb})
 
 	rawMismatched := discovery.AccusationFromPb(mismatchedEpochPb)
-	_, found = node.view.AccusationStore().Contains(rawMismatched)
+	_, found, err = node.view.AccusationStore().Contains(rawMismatched)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Accusation targeting mismatched epoch MUST be ingested into AccusationStore")
 
 	// 6. Malformed accusation without signature: MUST NOT be ingested into AccusationStore
@@ -162,7 +173,8 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	node.mergeAccusations([]*proto.Accusation{unsignedAccPb})
 
 	rawUnsigned := discovery.AccusationFromPb(unsignedAccPb)
-	_, found = node.view.AccusationStore().Contains(rawUnsigned)
+	_, found, err = node.view.AccusationStore().Contains(rawUnsigned)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Unsigned/corrupt accusation MUST NOT be ingested into AccusationStore")
 
 	// 7. Idempotence: Duplicate accusation preserves AccusationStore fingerprint
@@ -523,7 +535,8 @@ func (suite *HandlerTestSuite) TestSpread_NotesRequireCertificate() {
 	// Step 1: Attempt to evaluate note before certificate is known: must be rejected because peer cert is missing
 	require.Error(suite.T(), node.evalNote(note))
 	rawNote := discovery.NoteFromPb(note)
-	_, found := node.view.NoteStore().Contains(rawNote)
+	_, found, err := node.view.NoteStore().Contains(rawNote)
+	require.NoError(suite.T(), err)
 	require.False(suite.T(), found, "Note for unknown peer must not enter NoteStore without certificate")
 	_, hasActiveNote := node.view.ActiveNote(peerId)
 	require.False(suite.T(), hasActiveNote, "Peer must not have an active note before cert is known")
@@ -534,7 +547,8 @@ func (suite *HandlerTestSuite) TestSpread_NotesRequireCertificate() {
 
 	// Step 3: Now note arrives with peer certificate known
 	require.NoError(suite.T(), node.evalNote(note))
-	_, found = node.view.NoteStore().Contains(rawNote)
+	_, found, err = node.view.NoteStore().Contains(rawNote)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Note must enter NoteStore now that certificate is known")
 	promotedNote, hasActiveNote := node.view.ActiveNote(peerId)
 	require.True(suite.T(), hasActiveNote, "Note must be promoted to active note")
@@ -562,7 +576,8 @@ func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerNoteArrivesLater()
 
 	// Verify accusation is in Tier 1 store, but NOT yet active/promoted
 	rawAcc := discovery.AccusationFromPb(acc)
-	_, found := node.view.AccusationStore().Contains(rawAcc)
+	_, found, err := node.view.AccusationStore().Contains(rawAcc)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Accusation must be persisted in Tier 1 AccusationStore")
 	require.False(suite.T(), node.view.IsAccused(succ), "Succ must not be marked accused before note arrives")
 
@@ -594,7 +609,8 @@ func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerCertificateArrives
 	require.False(suite.T(), node.view.Exists(succId), "Succ must not exist in full view")
 
 	// Re-insert succ's note into Tier 1 noteStore so it can be promoted when certificate arrives
-	node.view.NoteStore().Insert(discovery.NoteFromPb(succNote.ToPbMsg()))
+	_, _, err = node.view.NoteStore().Insert(discovery.NoteFromPb(succNote.ToPbMsg()))
+	require.NoError(suite.T(), err)
 
 	// Step 2: Ingest accusation into AccusationStore (node.self is predecessor on ring 1)
 	acc := testutil.NewAccusation(succNote.Epoch(), succId, node.self.Id, 1, suite.priv)
@@ -602,7 +618,8 @@ func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerCertificateArrives
 
 	// Verify accusation is in Tier 1 store, but NOT active/promoted
 	rawAcc := discovery.AccusationFromPb(acc)
-	_, found := node.view.AccusationStore().Contains(rawAcc)
+	_, found, err := node.view.AccusationStore().Contains(rawAcc)
+	require.NoError(suite.T(), err)
 	require.True(suite.T(), found, "Accusation must be persisted in Tier 1 AccusationStore")
 	require.False(suite.T(), node.view.IsAccused(succ), "Succ must not be marked accused before succ cert arrives")
 

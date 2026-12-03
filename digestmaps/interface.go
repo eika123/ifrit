@@ -2,12 +2,17 @@ package digestmaps
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"unsafe"
 
 	"github.com/dchest/siphash"
 	"github.com/yangl1996/riblt"
 )
+
+// ErrStopIteration may be returned by a ReverseIndexStore.ForEach callback to
+// terminate iteration early without reporting an error.
+var ErrStopIteration = errors.New("digestmaps: stop iteration")
 
 // Symbol defines the operations required for a digest symbol in set reconciliation.
 type Symbol[S any] interface {
@@ -63,37 +68,40 @@ func AsUint64Slice(in []DigestSymbol) []uint64 {
 
 // ReverseIndexStore defines the standard contract that all data stores must comply with
 // in order to participate in set reconciliation. It provides set operations,
-// deterministic 64-bit fingerprinting, and O(1) reverse lookup by digest.
+// deterministic 64-bit fingerprinting, O(1) reverse lookup by digest, and streaming
+// iteration suitable for both in-memory and disk-backed stores.
 type ReverseIndexStore[T any, S Symbol[S]] interface {
 	io.Closer
 
-	// Insert adds an element to the store and returns its digest symbol and whether it was newly inserted.
-	Insert(elem T) (digest S, newlyAdded bool)
+	// Insert adds an element to the store and returns its digest symbol, whether it was newly inserted,
+	// and any storage error encountered. On error, neither the digest index nor Fingerprint is mutated.
+	Insert(elem T) (digest S, newlyAdded bool, err error)
 
-	// InsertBatch adds multiple elements to the store and returns the count of newly added elements.
-	InsertBatch(elems ...T) int
+	// InsertBatch adds multiple elements to the store and returns the count of newly added elements
+	// and any storage error encountered.
+	InsertBatch(elems ...T) (added int, err error)
 
 	// Digest returns the deterministic digest symbol for an element according to the store's configured hasher.
 	Digest(elem T) S
 
 	// Contains retrieves the stored element matching elem's digest.
 	// Returns the stored element and true if found, or zero value and false otherwise.
-	// Returning (T, bool) enables callers to verify full field equality and guard against hash collisions.
-	Contains(elem T) (stored T, found bool)
+	// Returning (T, bool, error) enables callers to verify full field equality and guard against hash collisions.
+	Contains(elem T) (stored T, found bool, err error)
 
 	// ContainsDigest returns true if an element with the given digest exists in the store.
 	ContainsDigest(digest S) bool
 
-	// GetByDigest retrieves an element by its digest in O(1) time.
-	GetByDigest(digest S) (elem T, found bool)
+	// GetByDigest retrieves an element by its digest.
+	GetByDigest(digest S) (elem T, found bool, err error)
 
 	// GetByDigests retrieves multiple elements by their digests in a single operation.
 	// Returns a slice containing all found elements and true if all requested digests were present in the store,
 	// or false if one or more digests were missing.
-	GetByDigests(digests []S) (elems []T, found bool)
+	GetByDigests(digests []S) (elems []T, found bool, err error)
 
 	// DigestsCopy returns a newly allocated slice containing a snapshot of all digests currently in the store.
-	DigestsCopy() []S
+	DigestsCopy() ([]S, error)
 
 	// Fingerprint returns the commutative XOR sum of all element digests in the store.
 	Fingerprint() S
@@ -104,11 +112,33 @@ type ReverseIndexStore[T any, S Symbol[S]] interface {
 	// Empty returns true if the store contains no elements.
 	Empty() bool
 
-	// Elements returns all elements currently in the store as a slice.
-	Elements() []T
+	// ForEach invokes fn for every element currently in the store.
+	// Returning ErrStopIteration stops iteration early and causes ForEach to return nil;
+	// any other non-nil error stops iteration and is returned to the caller.
+	ForEach(fn func(elem T) error) error
+}
 
-	// Copy returns an independent, deep copy of the set at this point in time.
-	Copy() ReverseIndexStore[T, S]
+// CloneableStore is optionally implemented by in-memory stores that support deep cloning.
+// Disk-backed stores intentionally omit this interface because cloning multi-GB storage is unsafe.
+type CloneableStore[T any, S Symbol[S]] interface {
+	Copy() (ReverseIndexStore[T, S], error)
+}
+
+// Collect materializes all elements of store into a newly allocated slice via ForEach.
+// Intended for small/in-memory stores (such as control-plane views and tests); avoid on multi-GB stores.
+func Collect[T any, S Symbol[S]](store ReverseIndexStore[T, S]) ([]T, error) {
+	if store == nil {
+		return nil, nil
+	}
+	elems := make([]T, 0, store.Size())
+	err := store.ForEach(func(elem T) error {
+		elems = append(elems, elem)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return elems, nil
 }
 
 // Item pairs a comparable lookup key K with an arbitrary value T for use in a KeyedReverseIndexStore.
@@ -117,7 +147,7 @@ type Item[K comparable, T any] struct {
 	Value T
 }
 
-// KeyedReverseIndexStore extends ReverseIndexStore with O(1) lookup by key K.
+// KeyedReverseIndexStore extends ReverseIndexStore with lookup by key K.
 // Because concurrent writes on different replicas may produce distinct items with the same key,
 // GetByKey returns all stored sibling items associated with key.
 type KeyedReverseIndexStore[K comparable, T any, S Symbol[S]] interface {
@@ -125,22 +155,22 @@ type KeyedReverseIndexStore[K comparable, T any, S Symbol[S]] interface {
 
 	// GetByKey retrieves all items currently stored under key.
 	// Returns the matching items and true if at least one item exists for key, or nil and false otherwise.
-	GetByKey(key K) ([]Item[K, T], bool)
+	GetByKey(key K) ([]Item[K, T], bool, error)
 
 	// ContainsKey reports whether at least one item with key exists in the store.
 	ContainsKey(key K) bool
 }
 
 // MutableReverseIndexStore extends ReverseIndexStore with element removal operations
-// for non-reconciled or locally mutable stores (such as live peer membership).
+// for locally mutable stores (such as live peer membership) or future epoch compaction.
 type MutableReverseIndexStore[T any, S Symbol[S]] interface {
 	ReverseIndexStore[T, S]
 
 	// Remove removes an element from the store. Returns true if present and removed.
-	Remove(elem T) bool
+	Remove(elem T) (bool, error)
 
 	// RemoveByDigest removes an element by its digest. Returns true if present and removed.
-	RemoveByDigest(digest S) bool
+	RemoveByDigest(digest S) (bool, error)
 }
 
 // VersionedItem wraps an arbitrary value T with a monotonically ordered uint64 version.

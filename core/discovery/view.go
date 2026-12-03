@@ -181,7 +181,9 @@ func NewView(numRings uint32, cert *x509.Certificate, cm connectionManager, s si
 	certStore := vs.Certs
 
 	if cert != nil && len(cert.Raw) > 0 {
-		certStore.Insert(pki.CertificateFromX509(cert))
+		if _, _, err := certStore.Insert(pki.CertificateFromX509(cert)); err != nil {
+			return nil, fmt.Errorf("insert self certificate: %w", err)
+		}
 	}
 
 	activeNotes := digestmaps.NewVersionVectorMutable(
@@ -296,7 +298,12 @@ func (v *View) hashId(id string) digestmaps.DigestSymbol {
 
 // Peer returns the Peer with the given ID from the full view, or nil if not present.
 func (v *View) Peer(id string) *Peer {
-	if p, found := v.viewStore.Contains(&Peer{Id: id}); found && p.Id == id {
+	p, found, err := v.viewStore.Contains(&Peer{Id: id})
+	if err != nil {
+		log.Error("viewStore.Contains failed", "id", id, "err", err)
+		return nil
+	}
+	if found && p.Id == id {
 		return p
 	}
 	return nil
@@ -304,7 +311,12 @@ func (v *View) Peer(id string) *Peer {
 
 // Full returns a slice of all known peers in the full view.
 func (v *View) Full() []*Peer {
-	return v.viewStore.Elements()
+	peers, err := digestmaps.Collect(v.viewStore)
+	if err != nil {
+		log.Error("viewStore collect failed", "err", err)
+		return nil
+	}
+	return peers
 }
 
 // Exists reports whether a peer with the specified ID exists in the full view.
@@ -318,7 +330,12 @@ func (v *View) Exists(id string) bool {
 //   - Peers must have been inserted into the live view (e.g. initial contacts or validated gossip notes).
 //   - Used by application services, failure detectors, or visualizers to query active cluster membership.
 func (v *View) Live() []*Peer {
-	return v.liveStore.Elements()
+	peers, err := digestmaps.Collect(v.liveStore)
+	if err != nil {
+		log.Error("liveStore collect failed", "err", err)
+		return nil
+	}
+	return peers
 }
 
 // AddFull registers a new peer in the full view map using their ID and certificate.
@@ -331,7 +348,11 @@ func (v *View) AddFull(id string, cert *x509.Certificate) error {
 	v.viewMutex.Lock()
 	defer v.viewMutex.Unlock()
 
-	if p, found := v.viewStore.Contains(&Peer{Id: id}); found && p.Id == id {
+	existing, found, err := v.viewStore.Contains(&Peer{Id: id})
+	if err != nil {
+		return fmt.Errorf("check peer in full view: %w", err)
+	}
+	if found && existing.Id == id {
 		log.Error("Tried to add peer twice to full view")
 		return errPeerAlreadyExists
 	}
@@ -342,9 +363,13 @@ func (v *View) AddFull(id string, cert *x509.Certificate) error {
 		return err
 	}
 
-	v.viewStore.Insert(p)
 	if v.certStore != nil && cert != nil && len(cert.Raw) > 0 {
-		v.certStore.Insert(pki.CertificateFromX509(cert))
+		if _, _, err := v.certStore.Insert(pki.CertificateFromX509(cert)); err != nil {
+			return fmt.Errorf("insert peer certificate: %w", err)
+		}
+	}
+	if _, _, err := v.viewStore.Insert(p); err != nil {
+		return fmt.Errorf("insert peer into full view: %w", err)
 	}
 
 	return nil
@@ -405,19 +430,19 @@ func (v *View) CertFingerprint() digestmaps.DigestSymbol {
 
 // CertDigests returns the digests of all certificates currently in the cert store.
 // Panics if v or certStore is nil (i.e. View was not constructed via NewView).
-func (v *View) CertDigests() []digestmaps.DigestSymbol {
+func (v *View) CertDigests() ([]digestmaps.DigestSymbol, error) {
 	return v.certStore.DigestsCopy()
 }
 
 // CertByDigest retrieves a Certificate by its digest symbol from the cert store.
 // Panics if v or certStore is nil (i.e. View was not constructed via NewView).
-func (v *View) CertByDigest(d digestmaps.DigestSymbol) (*pki.Certificate, bool) {
+func (v *View) CertByDigest(d digestmaps.DigestSymbol) (*pki.Certificate, bool, error) {
 	return v.certStore.GetByDigest(d)
 }
 
 // CertsByDigests retrieves multiple Certificates by their digests from the cert store in a single operation.
 // Panics if v or certStore is nil (i.e. View was not constructed via NewView).
-func (v *View) CertsByDigests(digests []digestmaps.DigestSymbol) ([]*pki.Certificate, bool) {
+func (v *View) CertsByDigests(digests []digestmaps.DigestSymbol) ([]*pki.Certificate, bool, error) {
 	return v.certStore.GetByDigests(digests)
 }
 
@@ -428,19 +453,19 @@ func (v *View) NoteStore() reconcile.Store[*Note] {
 
 // NoteDigests returns the digests of all notes currently contributing to the view fingerprint.
 // Panics if v or noteStore is nil (i.e. View was not constructed via NewView).
-func (v *View) NoteDigests() []digestmaps.DigestSymbol {
+func (v *View) NoteDigests() ([]digestmaps.DigestSymbol, error) {
 	return v.noteStore.DigestsCopy()
 }
 
 // NoteByDigest retrieves a Note by its digest symbol from the note store.
 // Panics if v or noteStore is nil (i.e. View was not constructed via NewView).
-func (v *View) NoteByDigest(d digestmaps.DigestSymbol) (*Note, bool) {
+func (v *View) NoteByDigest(d digestmaps.DigestSymbol) (*Note, bool, error) {
 	return v.noteStore.GetByDigest(d)
 }
 
 // NotesByDigests retrieves multiple Notes by their digests from the note store in a single operation.
 // Panics if v or noteStore is nil (i.e. View was not constructed via NewView).
-func (v *View) NotesByDigests(digests []digestmaps.DigestSymbol) ([]*Note, bool) {
+func (v *View) NotesByDigests(digests []digestmaps.DigestSymbol) ([]*Note, bool, error) {
 	return v.noteStore.GetByDigests(digests)
 }
 
@@ -458,12 +483,18 @@ func (v *View) Note(id string, epoch uint64) *Note {
 	if v.noteStore == nil {
 		return nil
 	}
-	for _, n := range v.noteStore.Elements() {
+	var matched *Note
+	if err := v.noteStore.ForEach(func(n *Note) error {
 		if n.id == id && n.epoch == epoch {
-			return n
+			matched = n
+			return digestmaps.ErrStopIteration
 		}
+		return nil
+	}); err != nil {
+		log.Error("noteStore.ForEach failed", "id", id, "epoch", epoch, "err", err)
+		return nil
 	}
-	return nil
+	return matched
 }
 
 // ActiveNote returns the latest active note for the specified peer ID.
@@ -541,11 +572,14 @@ func (v *View) ActiveNoteFingerprint() digestmaps.DigestSymbol {
 	return v.activeNotes.Fingerprint()
 }
 
-func (v *View) recordNote(n *Note) (digestmaps.DigestSymbol, bool) {
+func (v *View) recordNote(n *Note) (digestmaps.DigestSymbol, bool, error) {
 	if n == nil {
-		return 0, false
+		return 0, false, nil
 	}
-	d, inserted := v.noteStore.Insert(n)
+	d, inserted, err := v.noteStore.Insert(n)
+	if err != nil {
+		return 0, false, fmt.Errorf("insert note: %w", err)
+	}
 
 	if v.activeNotes != nil {
 		v.activeNotes.AddItem(digestmaps.VersionedItem[*Note]{
@@ -554,7 +588,7 @@ func (v *View) recordNote(n *Note) (digestmaps.DigestSymbol, bool) {
 		})
 	}
 
-	return d, inserted
+	return d, inserted, nil
 }
 
 // NoteEpochs returns a copy of all recorded epochs for the given peer ID.
@@ -563,10 +597,14 @@ func (v *View) NoteEpochs(id string) []uint64 {
 		return nil
 	}
 	var epochs []uint64
-	for _, n := range v.noteStore.Elements() {
+	if err := v.noteStore.ForEach(func(n *Note) error {
 		if n.id == id {
 			epochs = append(epochs, n.epoch)
 		}
+		return nil
+	}); err != nil {
+		log.Error("noteStore.ForEach failed", "id", id, "err", err)
+		return nil
 	}
 	return epochs
 }
@@ -577,8 +615,12 @@ func (v *View) RecordedEpochs() map[string][]uint64 {
 		return nil
 	}
 	result := make(map[string][]uint64)
-	for _, n := range v.noteStore.Elements() {
+	if err := v.noteStore.ForEach(func(n *Note) error {
 		result[n.id] = append(result[n.id], n.epoch)
+		return nil
+	}); err != nil {
+		log.Error("noteStore.ForEach failed", "err", err)
+		return nil
 	}
 	return result
 }
@@ -597,8 +639,10 @@ func (v *View) AddNote(p *Peer, mask uint32, epoch uint64, r, s []byte) (bool, e
 			s: s,
 		},
 	}
+	if _, _, err := v.noteStore.Insert(n); err != nil {
+		return false, fmt.Errorf("insert note: %w", err)
+	}
 	advanced := v.PromoteNote(n)
-	v.noteStore.Insert(n)
 	return advanced, nil
 }
 
@@ -615,12 +659,18 @@ func (v *View) LiveStore() digestmaps.MutableReverseIndexStore[*Peer, digestmaps
 // LiveSubsetOfView reports whether every peer in liveStore is also present in viewStore.
 // This enforces the invariant that live members are always a subset of admitted members.
 func (v *View) LiveSubsetOfView() bool {
-	for _, p := range v.liveStore.Elements() {
+	subset := true
+	if err := v.liveStore.ForEach(func(p *Peer) error {
 		if !v.Exists(p.Id) {
-			return false
+			subset = false
+			return digestmaps.ErrStopIteration
 		}
+		return nil
+	}); err != nil {
+		log.Error("liveStore.ForEach failed", "err", err)
+		return false
 	}
-	return true
+	return subset
 }
 
 // MyNeighbours returns all distinct neighbours (predecessors and successors) across all active rings.
@@ -672,13 +722,23 @@ func (v *View) MonitorTarget() (*Peer, uint32) {
 func (v *View) AddLive(p *Peer) {
 	v.viewMutex.Lock()
 
-	if existing, found := v.liveStore.Contains(p); found && existing.Id == p.Id {
+	existing, found, err := v.liveStore.Contains(p)
+	if err != nil {
+		v.viewMutex.Unlock()
+		log.Error("liveStore.Contains failed", "addr", p.Addr, "err", err)
+		return
+	}
+	if found && existing.Id == p.Id {
 		v.viewMutex.Unlock()
 		log.Error("Tried to add peer twice to live store", "addr", p.Addr)
 		return
 	}
 
-	v.liveStore.Insert(p)
+	if _, _, err := v.liveStore.Insert(p); err != nil {
+		v.viewMutex.Unlock()
+		log.Error("liveStore.Insert failed", "addr", p.Addr, "err", err)
+		return
+	}
 
 	old := v.rings.add(p)
 	v.viewMutex.Unlock()
@@ -715,14 +775,23 @@ func (v *View) RemoveLive(p *Peer) {
 	}
 
 	v.viewMutex.Lock()
-	peer, ok := v.liveStore.Contains(p)
+	peer, ok, err := v.liveStore.Contains(p)
+	if err != nil {
+		v.viewMutex.Unlock()
+		log.Error("liveStore.Contains failed", "err", err)
+		return
+	}
 	if !ok || peer.Id != p.Id {
 		v.viewMutex.Unlock()
 		log.Debug("Tried to remove non-existing peer from live view.")
 		return
 	}
 
-	v.liveStore.Remove(peer)
+	if _, err := v.liveStore.Remove(peer); err != nil {
+		v.viewMutex.Unlock()
+		log.Error("liveStore.Remove failed", "addr", peer.Addr, "err", err)
+		return
+	}
 	v.rings.remove(peer)
 	v.viewMutex.Unlock()
 
@@ -962,7 +1031,11 @@ func (v *View) IsAlive(peer *Peer) bool {
 	if peer == nil {
 		return false
 	}
-	p, found := v.liveStore.Contains(peer)
+	p, found, err := v.liveStore.Contains(peer)
+	if err != nil {
+		log.Error("liveStore.Contains failed", "id", peer.Id, "err", err)
+		return false
+	}
 	return found && p.Id == peer.Id
 }
 
@@ -1061,7 +1134,9 @@ func (v *View) signLocalNote(n *Note) error {
 		s: s,
 	}
 
-	v.recordNote(n)
+	if _, _, err := v.recordNote(n); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1109,7 +1184,12 @@ func (v *View) AccusationFingerprint() digestmaps.DigestSymbol {
 
 // Accusations returns all accusations currently stored in the view.
 func (v *View) Accusations() []*Accusation {
-	return v.accusationStore.Elements()
+	accs, err := digestmaps.Collect(v.accusationStore)
+	if err != nil {
+		log.Error("accusationStore collect failed", "err", err)
+		return nil
+	}
+	return accs
 }
 
 // HasAccusation checks if an exact accusation exists matching (accused, accuser, ringNum, epoch).
@@ -1120,7 +1200,11 @@ func (v *View) HasAccusation(accused, accuser string, ringNum uint32, epoch uint
 		ringNum: ringNum,
 		epoch:   epoch,
 	}
-	stored, ok := v.accusationStore.Contains(dummy)
+	stored, ok, err := v.accusationStore.Contains(dummy)
+	if err != nil {
+		log.Error("accusationStore.Contains failed", "err", err)
+		return false
+	}
 	return ok && stored.Equal(accused, accuser, ringNum, epoch)
 }
 
@@ -1142,7 +1226,11 @@ func (v *View) Accusation(accused, accuser string, ringNum uint32, epoch uint64)
 		ringNum: ringNum,
 		epoch:   epoch,
 	}
-	stored, ok := v.accusationStore.Contains(dummy)
+	stored, ok, err := v.accusationStore.Contains(dummy)
+	if err != nil {
+		log.Error("accusationStore.Contains failed", "err", err)
+		return nil
+	}
 	if ok && stored.Equal(accused, accuser, ringNum, epoch) {
 		return stored
 	}
@@ -1165,10 +1253,14 @@ func (v *View) pruneActiveAccusations(accusedId string, rebuttalEpoch uint64) {
 // AccusationsForPeer returns all accusations (historic and active) against the given accused peer ID.
 func (v *View) AccusationsForPeer(accusedId string) []*Accusation {
 	var accs []*Accusation
-	for _, a := range v.accusationStore.Elements() {
+	if err := v.accusationStore.ForEach(func(a *Accusation) error {
 		if a.accused == accusedId {
 			accs = append(accs, a)
 		}
+		return nil
+	}); err != nil {
+		log.Error("accusationStore.ForEach failed", "accused", accusedId, "err", err)
+		return nil
 	}
 	return accs
 }
@@ -1275,7 +1367,9 @@ func (v *View) CreateAccusation(accused *Peer, accusedNote *Note, ringNum uint32
 		s: s,
 	}
 
-	v.accusationStore.Insert(acc)
+	if _, _, err := v.accusationStore.Insert(acc); err != nil {
+		return fmt.Errorf("insert accusation: %w", err)
+	}
 	v.PromoteAccusation(acc)
 	log.Debug("Added accusation to view", "accused", accused.Addr, "ring", acc.ringNum, "epoch", acc.epoch)
 	return nil
@@ -1306,7 +1400,9 @@ func (v *View) AddAccusation(accused, accuser string, epoch uint64, ringNum uint
 		},
 	}
 
-	v.accusationStore.Insert(a)
+	if _, _, err := v.accusationStore.Insert(a); err != nil {
+		return fmt.Errorf("insert accusation: %w", err)
+	}
 	v.PromoteAccusation(a)
 	log.Debug("Added accusation to view", "accused", accused, "accuser", accuser, "ring", ringNum, "epoch", epoch)
 	return nil
@@ -1323,18 +1419,32 @@ func (v *View) RemoveTestFull(id string) error {
 	v.viewMutex.Lock()
 	defer v.viewMutex.Unlock()
 
-	if p, ok := v.viewStore.Contains(&Peer{Id: id}); ok && p.Id == id {
-		mustMutableStore("viewStore", v.viewStore).Remove(p)
+	p, ok, err := v.viewStore.Contains(&Peer{Id: id})
+	if err != nil {
+		return err
+	}
+	if ok && p.Id == id {
+		if _, err := mustMutableStore("viewStore", v.viewStore).Remove(p); err != nil {
+			return err
+		}
 		if p.cert != nil && len(p.cert.Raw) > 0 {
-			mustMutableStore("certStore", v.certStore).Remove(pki.CertificateFromX509(p.cert))
+			if _, err := mustMutableStore("certStore", v.certStore).Remove(pki.CertificateFromX509(p.cert)); err != nil {
+				return err
+			}
 		}
 		if v.activeNotes != nil {
 			v.activeNotes.Remove(id)
 		}
 		mutableNotes := mustMutableStore("noteStore", v.noteStore)
-		for _, n := range v.noteStore.Elements() {
+		notes, err := digestmaps.Collect(v.noteStore)
+		if err != nil {
+			return err
+		}
+		for _, n := range notes {
 			if n.id == id {
-				mutableNotes.Remove(n)
+				if _, err := mutableNotes.Remove(n); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1351,9 +1461,16 @@ func (v *View) ClearTestNote(p *Peer) {
 	}
 	if v.noteStore != nil {
 		mutableNotes := mustMutableStore("noteStore", v.noteStore)
-		for _, n := range v.noteStore.Elements() {
+		notes, err := digestmaps.Collect(v.noteStore)
+		if err != nil {
+			log.Error("ClearTestNote collect failed", "err", err)
+			return
+		}
+		for _, n := range notes {
 			if n.id == p.Id {
-				mutableNotes.Remove(n)
+				if _, err := mutableNotes.Remove(n); err != nil {
+					log.Error("ClearTestNote remove failed", "err", err)
+				}
 			}
 		}
 	}

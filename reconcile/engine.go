@@ -534,7 +534,10 @@ func (e *Engine[T]) sendSyncItemsCtx(ctx context.Context, stream frameStream, di
 		if err := ctx.Err(); err != nil {
 			return sent, err
 		}
-		item, found := e.store.GetByDigest(d)
+		item, found, err := e.store.GetByDigest(d)
+		if err != nil {
+			return sent, fmt.Errorf("load digest %d: %w", d, err)
+		}
 		if !found {
 			continue
 		}

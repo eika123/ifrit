@@ -89,7 +89,10 @@ func (n *Negotiator) maxDigests() int {
 // Initiate streams all local digests in binary batches, half-closes Phase 1,
 // and reads the responder's (requested, available, fingerprint) diff batches.
 func (n *Negotiator) Initiate(ctx context.Context, stream reconcile.NegotiationStream, set reconcile.Set) (reconcile.Diff, error) {
-	localDigests := set.DigestsCopy()
+	localDigests, err := set.DigestsCopy()
+	if err != nil {
+		return reconcile.Diff{}, fmt.Errorf("naive initiate: list local digests: %w", err)
+	}
 	batchSize := n.batchSize()
 
 	for i := 0; i < len(localDigests); i += batchSize {
@@ -170,7 +173,10 @@ func (n *Negotiator) Respond(ctx context.Context, stream reconcile.NegotiationSt
 		}
 	}
 
-	localDigests := set.DigestsCopy()
+	localDigests, err := set.DigestsCopy()
+	if err != nil {
+		return reconcile.Diff{}, fmt.Errorf("naive respond: list local digests: %w", err)
+	}
 	localSet := make(map[digestmaps.DigestSymbol]struct{}, len(localDigests))
 	for _, d := range localDigests {
 		localSet[d] = struct{}{}

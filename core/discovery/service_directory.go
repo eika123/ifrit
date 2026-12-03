@@ -646,7 +646,9 @@ func (sd *ServiceDirectory) CreateServiceAccusation(
 	if err != nil {
 		return nil, err
 	}
-	sd.serviceAccStore.Insert(acc)
+	if _, _, err := sd.serviceAccStore.Insert(acc); err != nil {
+		return nil, fmt.Errorf("insert service accusation: %w", err)
+	}
 	_, err = sd.ValidateAndPromoteAccusation(acc, isLive)
 	if err != nil && !errors.Is(err, ErrServiceAccAlreadyExists) {
 		return nil, err
@@ -662,7 +664,9 @@ func (sd *ServiceDirectory) publishLocalNoteLocked(
 	if err != nil {
 		return nil, err
 	}
-	sd.serviceStore.Insert(note)
+	if _, _, err := sd.serviceStore.Insert(note); err != nil {
+		return nil, fmt.Errorf("insert service note: %w", err)
+	}
 	sd.activeServices.AddItem(digestmaps.VersionedItem[*ServiceNote]{
 		Item:    note,
 		Version: note.Epoch(),

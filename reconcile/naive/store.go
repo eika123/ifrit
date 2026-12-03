@@ -1,6 +1,8 @@
 package naive
 
 import (
+	"errors"
+
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile"
 )
@@ -30,23 +32,31 @@ func (s *ReconcilableStore[T]) Negotiator() reconcile.Negotiator {
 	return NewNegotiator()
 }
 
-// Copy returns an independent clone wrapped in a naive ReconcilableStore.
-func (s *ReconcilableStore[T]) Copy() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
-	return &ReconcilableStore[T]{ReverseIndexStore: s.ReverseIndexStore.Copy()}
+// Copy returns an independent clone wrapped in a naive ReconcilableStore if the underlying store is cloneable.
+func (s *ReconcilableStore[T]) Copy() (digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], error) {
+	cloneable, ok := s.ReverseIndexStore.(digestmaps.CloneableStore[T, digestmaps.DigestSymbol])
+	if !ok {
+		return nil, errors.New("naive: underlying store is not cloneable")
+	}
+	cp, err := cloneable.Copy()
+	if err != nil {
+		return nil, err
+	}
+	return &ReconcilableStore[T]{ReverseIndexStore: cp}, nil
 }
 
 // Remove delegates to the underlying store if it implements MutableReverseIndexStore.
-func (s *ReconcilableStore[T]) Remove(elem T) bool {
+func (s *ReconcilableStore[T]) Remove(elem T) (bool, error) {
 	if m, ok := s.ReverseIndexStore.(digestmaps.MutableReverseIndexStore[T, digestmaps.DigestSymbol]); ok {
 		return m.Remove(elem)
 	}
-	return false
+	return false, nil
 }
 
 // RemoveByDigest delegates to the underlying store if it implements MutableReverseIndexStore.
-func (s *ReconcilableStore[T]) RemoveByDigest(digest digestmaps.DigestSymbol) bool {
+func (s *ReconcilableStore[T]) RemoveByDigest(digest digestmaps.DigestSymbol) (bool, error) {
 	if m, ok := s.ReverseIndexStore.(digestmaps.MutableReverseIndexStore[T, digestmaps.DigestSymbol]); ok {
 		return m.RemoveByDigest(digest)
 	}
-	return false
+	return false, nil
 }

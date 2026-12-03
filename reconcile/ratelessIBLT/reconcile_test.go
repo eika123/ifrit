@@ -39,17 +39,25 @@ func TestReconciler_MTLSOverCommAndMux(t *testing.T) {
 	baseDataB, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 
-	storeCertA := NewRatelessIBLTStore(baseCertA, 64)
-	storeCertB := NewRatelessIBLTStore(baseCertB, 64)
-	storeDataA := NewRatelessIBLTStore(baseDataA, 16) // small sketch to exercise rateless fallback
-	storeDataB := NewRatelessIBLTStore(baseDataB, 16)
+	storeCertA, err := NewRatelessIBLTStore(baseCertA, 64)
+	require.NoError(t, err)
+	storeCertB, err := NewRatelessIBLTStore(baseCertB, 64)
+	require.NoError(t, err)
+	storeDataA, err := NewRatelessIBLTStore(baseDataA, 16) // small sketch to exercise rateless fallback
+	require.NoError(t, err)
+	storeDataB, err := NewRatelessIBLTStore(baseDataB, 16)
+	require.NoError(t, err)
 
-	storeCertA.InsertBatch("cert-1", "cert-2")
-	storeCertB.InsertBatch("cert-2", "cert-3")
+	_, err = storeCertA.InsertBatch("cert-1", "cert-2")
+	require.NoError(t, err)
+	_, err = storeCertB.InsertBatch("cert-2", "cert-3")
+	require.NoError(t, err)
 
 	for i := range 30 {
-		storeDataA.Insert(fmt.Sprintf("item-a-%d", i))
-		storeDataB.Insert(fmt.Sprintf("item-b-%d", i))
+		_, _, err = storeDataA.Insert(fmt.Sprintf("item-a-%d", i))
+		require.NoError(t, err)
+		_, _, err = storeDataB.Insert(fmt.Sprintf("item-b-%d", i))
+		require.NoError(t, err)
 	}
 
 	recCertA, err := reconcile.NewEngine(storeCertA, reconcile.Config[string]{
@@ -147,9 +155,12 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 	baseB, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 
-	storeA := NewRatelessIBLTStore(baseA, 64)
-	storeB := NewRatelessIBLTStore(baseB, 64)
-	storeA.InsertBatch("valid-item", "rejected-item")
+	storeA, err := NewRatelessIBLTStore(baseA, 64)
+	require.NoError(t, err)
+	storeB, err := NewRatelessIBLTStore(baseB, 64)
+	require.NoError(t, err)
+	_, err = storeA.InsertBatch("valid-item", "rejected-item")
+	require.NoError(t, err)
 
 	detReject := &testutil.RecordingDetector[string]{}
 	recBReject, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
@@ -198,8 +209,8 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 			if item == "rejected-item" {
 				return errors.New("policy rejected")
 			}
-			storeB.Insert(item)
-			return nil
+			_, _, err := storeB.Insert(item)
+			return err
 		},
 	})
 	require.NoError(t, err)
@@ -217,7 +228,8 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 	_, err = recA2.ReconcileWithPeer(ctx, addrB)
 	require.Error(t, err)
 	assert.GreaterOrEqual(t, detApplier.Count(), 1)
-	_, hasNotRejected := storeB.Contains("rejected-item")
+	_, hasNotRejected, err := storeB.Contains("rejected-item")
+	require.NoError(t, err)
 	assert.False(t, hasNotRejected)
 }
 
@@ -229,10 +241,13 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 	baseB, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 
-	storeA := NewRatelessIBLTStore(baseA, 16)
-	storeB := NewRatelessIBLTStore(baseB, 16)
+	storeA, err := NewRatelessIBLTStore(baseA, 16)
+	require.NoError(t, err)
+	storeB, err := NewRatelessIBLTStore(baseB, 16)
+	require.NoError(t, err)
 	for i := 0; i < 60; i++ {
-		storeA.Insert(fmt.Sprintf("item-%d", i))
+		_, _, err = storeA.Insert(fmt.Sprintf("item-%d", i))
+		require.NoError(t, err)
 	}
 
 	det := &testutil.RecordingDetector[string]{}
@@ -259,7 +274,8 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 	require.NoError(t, err)
 	smallB, err := NewReconcilableStore(digestmaps.MustDefaultHasher[string](), 64)
 	require.NoError(t, err)
-	smallA.Insert("this-string-exceeds-16-bytes-easily")
+	_, _, err = smallA.Insert("this-string-exceeds-16-bytes-easily")
+	require.NoError(t, err)
 
 	detSize := &testutil.RecordingDetector[string]{}
 	recSmallB, err := reconcile.NewEngine(smallB, reconcile.Config[string]{
@@ -303,16 +319,20 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 func TestStore_CopyAndRemovePreserveSketchIntegrity(t *testing.T) {
 	base, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	orig := NewRatelessIBLTStore(base, 64)
-	orig.InsertBatch("a", "b", "c")
+	orig, err := NewRatelessIBLTStore(base, 64)
+	require.NoError(t, err)
+	_, err = orig.InsertBatch("a", "b", "c")
+	require.NoError(t, err)
 
 	// Copy must preserve sketch and stay independent of subsequent mutations.
-	cpAny := orig.Copy()
+	cpAny, err := orig.Copy()
+	require.NoError(t, err)
 	cp, ok := cpAny.(*Store[string, digestmaps.DigestSymbol])
 	require.True(t, ok, "Copy() must return a *Store preserving the RIBLT sketch")
 	require.Len(t, cp.SnapshotSketch(), 64)
 
-	orig.Insert("d")
+	_, _, err = orig.Insert("d")
+	require.NoError(t, err)
 	assert.False(t, cp.ContainsDigest(orig.Digest("d")))
 
 	// Subtracting sketches of orig and cp must decode cleanly to exactly {"d"}.
@@ -325,7 +345,9 @@ func TestStore_CopyAndRemovePreserveSketchIntegrity(t *testing.T) {
 	assert.Empty(t, rev)
 
 	// Remove on orig must keep its sketch in sync with cp!
-	require.True(t, orig.Remove("d"))
+	removed, err := orig.Remove("d")
+	require.NoError(t, err)
+	require.True(t, removed)
 	diffAfterRemove := orig.SnapshotSketch()
 	diffAfterRemove.Subtract(cp.SnapshotSketch())
 	fwd, rev, decoded = diffAfterRemove.Decode()
@@ -342,8 +364,10 @@ func TestNegotiator_PlainReverseIndexStoreFallback(t *testing.T) {
 	require.NoError(t, err)
 	plainB, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	plainA.InsertBatch("shared", "plain-a-1", "plain-a-2")
-	plainB.InsertBatch("shared", "plain-b-1")
+	_, err = plainA.InsertBatch("shared", "plain-a-1", "plain-a-2")
+	require.NoError(t, err)
+	_, err = plainB.InsertBatch("shared", "plain-b-1")
+	require.NoError(t, err)
 
 	engB, err := reconcile.NewEngine(plainB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(),
@@ -404,13 +428,18 @@ func TestReconcileServer_ProcessesFinalBatchReturnedWithEOF(t *testing.T) {
 	baseB, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 
-	storeA := NewRatelessIBLTStore(baseA, 0) // plain rateless fallback path
-	storeB := NewRatelessIBLTStore(baseB, 0)
-	storeA.InsertBatch("shared", "only-a")
-	storeB.InsertBatch("shared", "only-b")
+	storeA, err := NewRatelessIBLTStore(baseA, 0) // plain rateless fallback path
+	require.NoError(t, err)
+	storeB, err := NewRatelessIBLTStore(baseB, 0)
+	require.NoError(t, err)
+	_, err = storeA.InsertBatch("shared", "only-a")
+	require.NoError(t, err)
+	_, err = storeB.InsertBatch("shared", "only-b")
+	require.NoError(t, err)
 
 	// Generate enough coded symbols and deliver them in a single call with eof=true.
-	enc := storeA.MakeEncoder()
+	enc, err := storeA.MakeEncoder()
+	require.NoError(t, err)
 	syms := make([]riblt.CodedSymbol[digestmaps.DigestSymbol], 32)
 	for i := range syms {
 		syms[i] = enc.ProduceNextCodedSymbol()

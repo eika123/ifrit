@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/eika123/ifrit/core/discovery"
+	"github.com/eika123/ifrit/digestmaps"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/stretchr/testify/require"
 )
@@ -65,14 +66,23 @@ func CompareViews(v, other *discovery.View) error {
 		}
 	}
 
-	accs1 := v.AccusationStore().Elements()
-	accs2 := other.AccusationStore().Elements()
+	accs1, err := digestmaps.Collect(v.AccusationStore())
+	if err != nil {
+		return err
+	}
+	accs2, err := digestmaps.Collect(other.AccusationStore())
+	if err != nil {
+		return err
+	}
 	if len(accs1) != len(accs2) {
 		return errors.New("Accusation counts mismatch in views.")
 	}
 
 	for _, a := range accs1 {
-		a2, ok := other.AccusationStore().Contains(a)
+		a2, ok, err := other.AccusationStore().Contains(a)
+		if err != nil {
+			return err
+		}
 		if !ok || !a.Equal(a2.Accused(), a2.Accuser(), a2.RingNum(), a2.Epoch()) {
 			return errors.New("Accusation not equal in both views.")
 		}

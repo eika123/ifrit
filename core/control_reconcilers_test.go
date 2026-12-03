@@ -132,7 +132,8 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	privC, err := genTLSKeys()
 	require.NoError(t, err)
 	certC := genNodeCertSignedByCA(t, privC, caCert, caPriv)
-	_, insertedCert := nodeA.view.CertStore().Insert(pki.CertificateFromX509(certC))
+	_, insertedCert, err := nodeA.view.CertStore().Insert(pki.CertificateFromX509(certC))
+	require.NoError(t, err)
 	require.True(t, insertedCert)
 
 	extraNote := discovery.NoteFromPb(&pb.Note{
@@ -141,7 +142,8 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 		Mask:      1,
 		Signature: &pb.Signature{R: []byte{1}, S: []byte{2}},
 	})
-	_, insertedNote := nodeA.view.NoteStore().Insert(extraNote)
+	_, insertedNote, err := nodeA.view.NoteStore().Insert(extraNote)
+	require.NoError(t, err)
 	require.True(t, insertedNote)
 
 	extraAcc := discovery.AccusationFromPb(&pb.Accusation{
@@ -151,7 +153,8 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 		RingNum:   1,
 		Signature: &pb.Signature{R: []byte{3}, S: []byte{4}},
 	})
-	_, insertedAcc := nodeA.view.AccusationStore().Insert(extraAcc)
+	_, insertedAcc, err := nodeA.view.AccusationStore().Insert(extraAcc)
+	require.NoError(t, err)
 	require.True(t, insertedAcc)
 
 	// Data stores on both nodes.
@@ -159,8 +162,10 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	require.NoError(t, err)
 	dataStoreB, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	dataStoreA.InsertBatch("blob-alpha", "blob-beta")
-	dataStoreB.Insert("blob-gamma")
+	_, err = dataStoreA.InsertBatch("blob-alpha", "blob-beta")
+	require.NoError(t, err)
+	_, _, err = dataStoreB.Insert("blob-gamma")
+	require.NoError(t, err)
 	RegisterReconcilableDataStore(nodeA, dataStoreA, nil)
 	RegisterReconcilableDataStore(nodeB, dataStoreB, nil)
 
@@ -179,24 +184,24 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 			seqMu.Lock()
 			applyOrder = append(applyOrder, storeIDCerts)
 			seqMu.Unlock()
-			nodeB.view.CertStore().Insert(item)
-			return nil
+			_, _, err := nodeB.view.CertStore().Insert(item)
+			return err
 		},
 		NoteDetector: noteDet,
 		NoteApplier: func(_ context.Context, item *discovery.Note) error {
 			seqMu.Lock()
 			applyOrder = append(applyOrder, storeIDNotes)
 			seqMu.Unlock()
-			nodeB.view.NoteStore().Insert(item)
-			return nil
+			_, _, err := nodeB.view.NoteStore().Insert(item)
+			return err
 		},
 		AccDetector: accDet,
 		AccApplier: func(_ context.Context, item *discovery.Accusation) error {
 			seqMu.Lock()
 			applyOrder = append(applyOrder, storeIDAccs)
 			seqMu.Unlock()
-			nodeB.view.AccusationStore().Insert(item)
-			return nil
+			_, _, err := nodeB.view.AccusationStore().Insert(item)
+			return err
 		},
 	})
 
@@ -549,7 +554,8 @@ func TestControlReconcilers_ThinSpreadAndBootstrapJoin(t *testing.T) {
 	peerCOnB := nodeB.view.Peer(idC)
 	require.NotNil(t, peerCOnB)
 	assert.True(t, nodeB.view.IsAlive(peerCOnB), "bootstrap control reconciliation must activate peer C note")
-	_, hasData := dataStoreB.Contains("entry-only-data")
+	_, hasData, err := dataStoreB.Contains("entry-only-data")
+	require.NoError(t, err)
 	assert.False(t, hasData, "bootstrap control reconciliation must defer data store sync")
 }
 
@@ -586,7 +592,8 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	assert.Equal(t, 0, dataStoreB.Size())
 
 	// 2. Make dataStoreA divergent AND evict A from B's view to exercise PermissionDenied -> thin Spread re-admission.
-	dataStoreA.Insert("item-from-a")
+	_, _, err = dataStoreA.Insert("item-from-a")
+	require.NoError(t, err)
 	require.NoError(t, nodeB.view.RemoveTestFull(string(certA.SubjectKeyId)))
 	require.Nil(t, nodeB.view.Peer(string(certA.SubjectKeyId)))
 	require.True(t, nodeA.IsDivergent(peerBOnA))
@@ -594,7 +601,8 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	nodeA.gossip()
 
 	// Re-admission + retry should converge dataStoreB and clear divergence on A.
-	_, ok := dataStoreB.Contains("item-from-a")
+	_, ok, err := dataStoreB.Contains("item-from-a")
+	require.NoError(t, err)
 	assert.True(t, ok, "Node.gossip() must re-admit via thin Spread and converge data store")
 	assert.False(t, nodeA.IsDivergent(peerBOnA), "Node.gossip() must update peer fingerprints and clear divergence")
 }
@@ -740,8 +748,10 @@ func TestControlReconcilers_ConcurrentCrossedWiresGossip(t *testing.T) {
 	// Even if highNode aborted mid-round, lowNode's bidirectional session converged both stores.
 	assert.Equal(t, 2, storeLow.Size())
 	assert.Equal(t, 2, storeHigh.Size())
-	_, hasLowOnHigh := storeHigh.Contains("item-from-low")
-	_, hasHighOnLow := storeLow.Contains("item-from-high")
+	_, hasLowOnHigh, err := storeHigh.Contains("item-from-low")
+	require.NoError(t, err)
+	_, hasHighOnLow, err := storeLow.Contains("item-from-high")
+	require.NoError(t, err)
 	assert.True(t, hasLowOnHigh)
 	assert.True(t, hasHighOnLow)
 	assert.False(t, lowNode.IsDivergent(highPeerOnLow))
@@ -861,7 +871,8 @@ func TestControlReconcilers_SingleVerifyPerItem(t *testing.T) {
 	require.NoError(t, nodeA.evalNote(noteC2))
 
 	accC := signTestPbAccusation(t, privA, certA.SubjectKeyId, certC.SubjectKeyId, 2, 1)
-	_, inserted := nodeA.view.AccusationStore().Insert(discovery.AccusationFromPb(accC))
+	_, inserted, err := nodeA.view.AccusationStore().Insert(discovery.AccusationFromPb(accC))
+	require.NoError(t, err)
 	require.True(t, inserted)
 
 	// Wrap nodeB's cryptoService to count Verify invocations during reconciliation.

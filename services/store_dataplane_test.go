@@ -72,8 +72,8 @@ func newStringRIBLTStore(t *testing.T) *ratelessIBLT.ReconcilableStore[string] {
 }
 
 func hasItem[T any](s *ratelessIBLT.ReconcilableStore[T], item T) bool {
-	_, ok := s.Contains(item)
-	return ok
+	_, ok, err := s.Contains(item)
+	return err == nil && ok
 }
 
 func hashPingProto(p *pb.Ping) digestmaps.DigestSymbol {

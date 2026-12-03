@@ -121,17 +121,20 @@ func (suite *CertificateTestSuite) TestDefaultHasherIntegration() {
 	store, err := digestmaps.NewDigestSet[*Certificate, digestmaps.DigestSymbol](hasher)
 	require.NoError(suite.T(), err)
 
-	d, added := store.Insert(c1)
+	d, added, err := store.Insert(c1)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), added)
 	assert.Equal(suite.T(), d1, d)
 
 	// Duplicate insert
-	dDup, addedDup := store.Insert(c1)
+	dDup, addedDup, err := store.Insert(c1)
+	require.NoError(suite.T(), err)
 	assert.False(suite.T(), addedDup)
 	assert.Equal(suite.T(), d1, dDup)
 
 	// Lookup by digest
-	foundCert, found := store.GetByDigest(d1)
+	foundCert, found, err := store.GetByDigest(d1)
+	require.NoError(suite.T(), err)
 	assert.True(suite.T(), found)
 	assert.Equal(suite.T(), c1.Raw(), foundCert.Raw())
 
@@ -139,6 +142,7 @@ func (suite *CertificateTestSuite) TestDefaultHasherIntegration() {
 	assert.Equal(suite.T(), d1, store.Fingerprint())
 
 	// Add second element
-	store.Insert(c2)
+	_, _, err = store.Insert(c2)
+	require.NoError(suite.T(), err)
 	assert.Equal(suite.T(), d1^d2, store.Fingerprint())
 }

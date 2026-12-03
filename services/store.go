@@ -124,8 +124,8 @@ func AttachStore[T any](
 	}
 	if cfg.applier == nil {
 		cfg.applier = func(_ context.Context, item T) error {
-			store.Insert(item)
-			return nil
+			_, _, err := store.Insert(item)
+			return err
 		}
 	}
 	if cfg.negotiator == nil {
