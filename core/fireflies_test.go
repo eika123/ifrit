@@ -554,7 +554,7 @@ func createTestPeer() (*discovery.Peer, *cryptoStub, error) {
 	}
 	cert := genCert(priv, 1)
 	cs := &cryptoStub{priv: priv}
-	vs, err := newControlViewStores("naive")
+	vs, err := newControlViewStores(Options{ReconciliationStrategy: "naive"})
 	if err != nil {
 		return nil, nil, err
 	}

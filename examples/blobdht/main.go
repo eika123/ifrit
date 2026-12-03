@@ -8,12 +8,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/eika123/ifrit"
 	"github.com/eika123/ifrit/crypto/cauth"
+	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/services"
 	"github.com/eika123/ifrit/services/blobdht"
 )
@@ -30,12 +32,29 @@ func main() {
 		maxFailProb    = flag.Float64("max-fail-prob", blobdht.DefaultMaxSampleFailProb, "max tolerated BFT sample-majority failure probability")
 		httpBasePort   = flag.Int("http-base-port", 8080, "starting HTTP gateway port (node i listens on base+i)")
 		serviceID      = flag.String("service-id", "blob", "Fireflies service identifier")
+		dataDir        = flag.String("data-dir", "", "optional persistent storage root directory (empty = in-memory)")
+		chunkSync      = flag.String("chunk-sync", "never", "chunk store sync mode: never or always")
+		manifestSync   = flag.String("manifest-sync", "always", "manifest store sync mode: always or never")
+		controlSync    = flag.String("control-sync", "always", "Fireflies control store sync mode: always or never")
+		stagingMaxMem  = flag.Int64("staging-max-mem", blobdht.DefaultStagingMaxBytes, "staging cache RAM ceiling in bytes")
+		stagingMaxDisk = flag.Int64("staging-max-disk", blobdht.DefaultStagingMaxDiskBytes, "staging cache disk-spill ceiling in bytes when -data-dir is set")
 	)
 	flag.Parse()
 
 	mode, err := blobdht.ParseFaultToleranceMode(*faultMode)
 	if err != nil {
 		log.Fatalf("invalid -fault-mode: %v", err)
+	}
+	chunkSyncMode, err := digestmaps.ParseSyncMode(*chunkSync, digestmaps.SyncNever)
+	if err != nil {
+		log.Fatalf("invalid -chunk-sync: %v", err)
+	}
+	manifestSyncMode, err := digestmaps.ParseSyncMode(*manifestSync, digestmaps.SyncAlways)
+	if err != nil {
+		log.Fatalf("invalid -manifest-sync: %v", err)
+	}
+	if _, err := digestmaps.ParseSyncMode(*controlSync, digestmaps.SyncAlways); err != nil {
+		log.Fatalf("invalid -control-sync: %v", err)
 	}
 
 	caDir, err := os.MkdirTemp("", "ifrit-blobdht-ca-*")
@@ -99,24 +118,36 @@ func main() {
 		}
 		tempDirs = append(tempDirs, certDir)
 
+		var (
+			nodeControlDir string
+			nodeBlobDir    string
+		)
+		if *dataDir != "" {
+			nodeRoot := filepath.Join(*dataDir, fmt.Sprintf("node-%d", i))
+			nodeControlDir = filepath.Join(nodeRoot, "control")
+			nodeBlobDir = filepath.Join(nodeRoot, "blobdht")
+		}
+
 		c, err := ifrit.NewClient(&ifrit.Config{
-			New:                true,
-			Hostname:           "127.0.0.1",
-			CertPath:           certDir,
-			CAAddr:             caAddr,
-			GossipInterval:     300 * time.Millisecond,
-			MonitorInterval:    500 * time.Millisecond,
-			ViewUpdateInterval: 500 * time.Millisecond,
-			PingTimeout:        250 * time.Millisecond,
-			PingLimit:          3,
-			RemovalTimeout:     2 * time.Second,
+			New:                  true,
+			Hostname:             "127.0.0.1",
+			CertPath:             certDir,
+			CAAddr:               caAddr,
+			GossipInterval:       300 * time.Millisecond,
+			MonitorInterval:      500 * time.Millisecond,
+			ViewUpdateInterval:   500 * time.Millisecond,
+			PingTimeout:          250 * time.Millisecond,
+			PingLimit:            3,
+			RemovalTimeout:       2 * time.Second,
+			ControlStoreDir:      nodeControlDir,
+			ControlStoreSyncMode: *controlSync,
 		})
 		if err != nil {
 			log.Fatalf("new client %d: %v", i, err)
 		}
 		clients = append(clients, c)
 
-		svc, err := blobdht.Open(c, *serviceID,
+		blobOpts := []blobdht.Option{
 			blobdht.WithPartitions(*partitions),
 			blobdht.WithChunkSize(uint32(*chunkSize)),
 			blobdht.WithFaultTolerance(mode),
@@ -124,11 +155,22 @@ func main() {
 				ByzantineProb:        *byzProb,
 				MaxSampleFailureProb: *maxFailProb,
 			}),
+			blobdht.WithStaging(*stagingMaxMem, blobdht.DefaultStagingTTL),
+			blobdht.WithChunkSyncMode(chunkSyncMode),
+			blobdht.WithManifestSyncMode(manifestSyncMode),
 			blobdht.WithDataPlane(services.DataPlaneConfig{
 				GRPCServers:    *grpcServers,
 				ConnsPerServer: *connsPerServer,
 			}),
-		)
+		}
+		if nodeBlobDir != "" {
+			blobOpts = append(blobOpts,
+				blobdht.WithDataDir(nodeBlobDir),
+				blobdht.WithStagingSpill(filepath.Join(nodeBlobDir, *serviceID, "staging"), *stagingMaxDisk),
+			)
+		}
+
+		svc, err := blobdht.Open(c, *serviceID, blobOpts...)
 		if err != nil {
 			log.Fatalf("open blobdht on node %d: %v", i, err)
 		}

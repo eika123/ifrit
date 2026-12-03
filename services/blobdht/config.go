@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/services"
+	"github.com/spf13/viper"
 )
 
 const (
@@ -80,6 +82,10 @@ type BFTPolicy struct {
 	MaxPartitionLossProb float64
 }
 
+// EngineFactory opens a digestmaps.KVEngine at dir with the requested value-separation threshold.
+// Used as the strategy hook to swap Pebble v2 for another embedded KV engine (e.g., for benchmarks).
+type EngineFactory func(dir string, valueSepMinSize int) (digestmaps.KVEngine, error)
+
 // Config configures a BlobDHT Service opened via Open.
 type Config struct {
 	Partitions                    uint64
@@ -92,15 +98,26 @@ type Config struct {
 	StreamConcurrency             int
 	PrefetchChunks                int
 	StagingMaxBytes               int64
+	StagingMaxDiskBytes           int64
+	StagingDir                    string
 	StagingTTL                    time.Duration
 	RPCTimeout                    time.Duration
-	DataPlane                     services.DataPlaneConfig
-	hasDataPlaneCfg               bool
-	SharedDataPlane               *services.DataPlane
-	ServiceOpts                   []services.ServiceOption
+
+	// Persistent storage configuration (empty DataDir defaults to in-memory stores).
+	DataDir          string
+	ChunkSyncMode    digestmaps.SyncMode
+	ManifestSyncMode digestmaps.SyncMode
+	ChunkStore       ChunkStore
+	ManifestStore    ManifestStore
+	EngineFactory    EngineFactory
+
+	DataPlane       services.DataPlaneConfig
+	hasDataPlaneCfg bool
+	SharedDataPlane *services.DataPlane
+	ServiceOpts     []services.ServiceOption
 }
 
-// DefaultConfig returns a Config populated with sensible Phase 1 defaults.
+// DefaultConfig returns a Config populated with sensible defaults.
 func DefaultConfig() Config {
 	return Config{
 		Partitions:          DefaultPartitions,
@@ -112,12 +129,99 @@ func DefaultConfig() Config {
 			ByzantineProb:        DefaultByzantineProb,
 			MaxSampleFailureProb: DefaultMaxSampleFailProb,
 		},
-		StreamConcurrency: DefaultStreamConcurrency,
-		PrefetchChunks:    DefaultPrefetchChunks,
-		StagingMaxBytes:   DefaultStagingMaxBytes,
-		StagingTTL:        DefaultStagingTTL,
-		RPCTimeout:        DefaultRPCTimeout,
+		StreamConcurrency:   DefaultStreamConcurrency,
+		PrefetchChunks:      DefaultPrefetchChunks,
+		StagingMaxBytes:     DefaultStagingMaxBytes,
+		StagingMaxDiskBytes: DefaultStagingMaxDiskBytes,
+		StagingTTL:          DefaultStagingTTL,
+		RPCTimeout:          DefaultRPCTimeout,
+		ChunkSyncMode:       digestmaps.SyncNever,
+		ManifestSyncMode:    digestmaps.SyncAlways,
 	}
+}
+
+// LoadConfigFromFile loads a BlobDHT Config from a YAML/JSON/TOML configuration file,
+// starting from DefaultConfig() and applying any configured keys.
+func LoadConfigFromFile(path string) (Config, error) {
+	v := viper.New()
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil {
+		return Config{}, fmt.Errorf("blobdht: read config %q: %w", path, err)
+	}
+
+	cfg := DefaultConfig()
+	if v.IsSet("partitions") {
+		cfg.Partitions = v.GetUint64("partitions")
+	}
+	if v.IsSet("chunk_size") {
+		cfg.ChunkSize = v.GetUint32("chunk_size")
+	}
+	if v.IsSet("max_chunk_bytes") {
+		cfg.MaxChunkBytes = v.GetUint32("max_chunk_bytes")
+	}
+	if v.IsSet("ingest_replica_fanout") {
+		cfg.IngestReplicaFanout = v.GetInt("ingest_replica_fanout")
+	}
+	if v.IsSet("fault_tolerance") {
+		mode, err := ParseFaultToleranceMode(v.GetString("fault_tolerance"))
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.FaultTolerance = mode
+	}
+	if v.IsSet("bft.byzantine_prob") {
+		cfg.BFT.ByzantineProb = v.GetFloat64("bft.byzantine_prob")
+	}
+	if v.IsSet("bft.max_sample_failure_prob") {
+		cfg.BFT.MaxSampleFailureProb = v.GetFloat64("bft.max_sample_failure_prob")
+	}
+	if v.IsSet("bft.max_partition_loss_prob") {
+		cfg.BFT.MaxPartitionLossProb = v.GetFloat64("bft.max_partition_loss_prob")
+	}
+	if v.IsSet("require_all_partitions_populated") {
+		cfg.RequireAllPartitionsPopulated = v.GetBool("require_all_partitions_populated")
+	}
+	if v.IsSet("stream_concurrency") {
+		cfg.StreamConcurrency = v.GetInt("stream_concurrency")
+	}
+	if v.IsSet("prefetch_chunks") {
+		cfg.PrefetchChunks = v.GetInt("prefetch_chunks")
+	}
+	if v.IsSet("staging_max_mem_bytes") {
+		cfg.StagingMaxBytes = v.GetInt64("staging_max_mem_bytes")
+	} else if v.IsSet("staging_max_bytes") {
+		cfg.StagingMaxBytes = v.GetInt64("staging_max_bytes")
+	}
+	if v.IsSet("staging_max_disk_bytes") {
+		cfg.StagingMaxDiskBytes = v.GetInt64("staging_max_disk_bytes")
+	}
+	if v.IsSet("staging_dir") {
+		cfg.StagingDir = v.GetString("staging_dir")
+	}
+	if v.IsSet("staging_ttl") {
+		cfg.StagingTTL = v.GetDuration("staging_ttl")
+	}
+	if v.IsSet("rpc_timeout") {
+		cfg.RPCTimeout = v.GetDuration("rpc_timeout")
+	}
+	if v.IsSet("data_dir") {
+		cfg.DataDir = v.GetString("data_dir")
+	}
+	if v.IsSet("chunk_sync_mode") {
+		mode, err := digestmaps.ParseSyncMode(v.GetString("chunk_sync_mode"), digestmaps.SyncNever)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: chunk_sync_mode: %v", ErrInvalidConfig, err)
+		}
+		cfg.ChunkSyncMode = mode
+	}
+	if v.IsSet("manifest_sync_mode") {
+		mode, err := digestmaps.ParseSyncMode(v.GetString("manifest_sync_mode"), digestmaps.SyncAlways)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: manifest_sync_mode: %v", ErrInvalidConfig, err)
+		}
+		cfg.ManifestSyncMode = mode
+	}
+	return cfg, nil
 }
 
 func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
@@ -144,6 +248,9 @@ func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
 	}
 	if c.StagingMaxBytes <= 0 {
 		c.StagingMaxBytes = DefaultStagingMaxBytes
+	}
+	if c.StagingMaxDiskBytes <= 0 {
+		c.StagingMaxDiskBytes = DefaultStagingMaxDiskBytes
 	}
 	if c.StagingTTL <= 0 {
 		c.StagingTTL = DefaultStagingTTL
@@ -233,6 +340,46 @@ func WithStaging(maxBytes int64, ttl time.Duration) Option {
 		c.StagingMaxBytes = maxBytes
 		c.StagingTTL = ttl
 	}
+}
+
+// WithStagingSpill enables disk-spilling staging into dir up to maxDiskBytes
+// when RAM staging exceeds StagingMaxBytes.
+func WithStagingSpill(dir string, maxDiskBytes int64) Option {
+	return func(c *Config) {
+		c.StagingDir = dir
+		c.StagingMaxDiskBytes = maxDiskBytes
+	}
+}
+
+// WithDataDir enables persistent Pebble v2 (or EngineFactory) storage under dir
+// for chunks, manifests, and staging spill files.
+func WithDataDir(dir string) Option {
+	return func(c *Config) { c.DataDir = dir }
+}
+
+// WithChunkSyncMode configures fsync durability for persisted chunks (default: SyncNever).
+func WithChunkSyncMode(mode digestmaps.SyncMode) Option {
+	return func(c *Config) { c.ChunkSyncMode = mode }
+}
+
+// WithManifestSyncMode configures fsync durability for persisted manifests (default: SyncAlways).
+func WithManifestSyncMode(mode digestmaps.SyncMode) Option {
+	return func(c *Config) { c.ManifestSyncMode = mode }
+}
+
+// WithChunkStore injects a custom ChunkStore implementation (caller owns Close if desired).
+func WithChunkStore(store ChunkStore) Option {
+	return func(c *Config) { c.ChunkStore = store }
+}
+
+// WithManifestStore injects a custom ManifestStore implementation.
+func WithManifestStore(store ManifestStore) Option {
+	return func(c *Config) { c.ManifestStore = store }
+}
+
+// WithEngineFactory overrides the default Pebble v2 KVEngine factory used when DataDir is set.
+func WithEngineFactory(fn EngineFactory) Option {
+	return func(c *Config) { c.EngineFactory = fn }
 }
 
 func WithRPCTimeout(d time.Duration) Option {

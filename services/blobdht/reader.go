@@ -54,7 +54,10 @@ func (s *Service) ResolveManifest(
 	}
 
 	if opt.LocalOnly {
-		m, d, ok := s.manifestsIdx.Get(bucket, key)
+		m, d, ok, err := s.manifests.Get(bucket, key)
+		if err != nil {
+			return nil, digestmaps.Digest{}, fmt.Errorf("blobdht: local manifest lookup: %w", err)
+		}
 		if !ok {
 			return nil, digestmaps.Digest{}, ErrObjectNotFound
 		}
@@ -76,7 +79,7 @@ func (s *Service) ResolveManifest(
 }
 
 func (s *Service) resolveManifestCFT(ctx context.Context, bucket, key string) (*blobdhtpb.Manifest, digestmaps.Digest, error) {
-	if m, d, ok := s.manifestsIdx.Get(bucket, key); ok {
+	if m, d, ok, err := s.manifests.Get(bucket, key); err == nil && ok {
 		return m, d, nil
 	}
 	peers := s.globalEp.LiveMembers()
@@ -146,8 +149,8 @@ func (s *Service) resolveManifestBFT(ctx context.Context, bucket, key string) (*
 	for _, peer := range sampled {
 		go func(p discovery.PeerInfo) {
 			if p.ID == selfPeer.ID {
-				_, d, ok := s.manifestsIdx.Get(bucket, key)
-				votes <- digestVote{peer: p, found: ok, digest: d}
+				d, _, ok, err := s.manifests.GetDigest(bucket, key)
+				votes <- digestVote{peer: p, found: ok, digest: d, err: err}
 				return
 			}
 			d, found, err := s.fetchManifestDigestFromPeer(ctx, p, bucket, key)
@@ -187,7 +190,7 @@ func (s *Service) resolveManifestBFT(ctx context.Context, bucket, key string) (*
 	}
 
 	// Phase 2 (0-RTT local fast-path): check local store against winningDigest D*.
-	if localM, localD, ok := s.manifestsIdx.Get(bucket, key); ok && localD == winningDigest {
+	if localM, localD, ok, err := s.manifests.Get(bucket, key); err == nil && ok && localD == winningDigest {
 		return localM, localD, nil
 	}
 

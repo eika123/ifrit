@@ -1,16 +1,19 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/eika123/ifrit/core/discovery"
+	"github.com/eika123/ifrit/crypto/pki"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
 	log "github.com/inconshreveable/log15"
@@ -129,7 +132,7 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 		cfg = opts[0].withDefaults()
 	}
 
-	viewStores, err := newControlViewStores(cfg.ReconciliationStrategy)
+	viewStores, err := newControlViewStores(cfg)
 	if err != nil {
 		log.Error(err.Error())
 		return nil, err
@@ -139,8 +142,18 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 
 	v, err := discovery.NewView(idCatalog.NumRings(), idCatalog.Certificate(), comm, cs, viewStores)
 	if err != nil {
+		if viewStores.Closer != nil {
+			if closeErr := viewStores.Closer.Close(); closeErr != nil {
+				log.Warn("failed to close control store after NewView error", "err", closeErr)
+			}
+		}
 		log.Error(err.Error())
 		return nil, err
+	}
+	closeViewOnErr := func() {
+		if closeErr := v.Close(); closeErr != nil {
+			log.Warn("failed to close view during NewNode rollback", "err", closeErr)
+		}
 	}
 
 	perInterval := cfg.PingsPerInterval
@@ -183,6 +196,7 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 	if n.useViz {
 		viz, err := newViz(n, cfg.VizAddr, cfg.VizUpdateInterval, idCatalog.Trusted())
 		if err != nil {
+			closeViewOnErr()
 			return nil, err
 		}
 		n.viz = viz
@@ -190,10 +204,18 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 
 	pb.RegisterFirefliesServer(n.comm, &firefliesRPCServer{node: n})
 	if err := n.initControlReconcilers(n.defaultControlReconcilerHooks()); err != nil {
+		closeViewOnErr()
 		return nil, err
 	}
 
 	ps.SetFingerprintsProvider(n.Fingerprints)
+
+	// Hydrate in-memory Tier-2 state (viewStore, liveStore, activeNotes, activeAccusations,
+	// ServiceDirectory) from persisted Tier-1 control stores in causal dependency order.
+	if err := n.hydrateFromControlStores(); err != nil {
+		closeViewOnErr()
+		return nil, fmt.Errorf("hydrate control stores: %w", err)
+	}
 
 	if n.idCatalog.CaCertificate() != nil {
 		for _, c := range n.idCatalog.ContactList() {
@@ -212,12 +234,163 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 
 		// We add all our initial contacts to the live view without notes
 		// to ensure that we have someone to gossip with at startup.
+		liveStore := n.view.LiveStore()
 		for _, p := range n.view.Full() {
+			if liveStore != nil && liveStore.ContainsDigest(liveStore.Digest(p)) {
+				continue
+			}
 			n.view.AddLive(p)
 		}
 	}
 
 	return n, nil
+}
+
+// hydrateFromControlStores replays any persisted Tier-1 control store items into
+// Tier-2 in-memory views and ServiceDirectory in strict causal order:
+// certs -> notes -> accusations -> services -> service_accs.
+func (n *Node) hydrateFromControlStores() error {
+	if n.view == nil {
+		return nil
+	}
+
+	// 1. Certificates -> viewStore + rings
+	if certStore := n.view.CertStore(); certStore != nil {
+		var certs []*pki.Certificate
+		if err := certStore.ForEach(func(item *pki.Certificate) error {
+			certs = append(certs, item)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("scan persisted certs: %w", err)
+		}
+		for _, item := range certs {
+			cert, err := n.validateCertItem(item)
+			if err != nil {
+				log.Debug("hydrate: skipping invalid persisted cert", "err", err)
+				continue
+			}
+			if cert == nil || n.view.Exists(string(cert.SubjectKeyId)) {
+				continue
+			}
+			if err := n.evalValidCertificate(cert); err != nil {
+				log.Debug("hydrate: failed to apply persisted cert", "err", err)
+			}
+		}
+	}
+
+	// 2. Notes -> activeNotes + liveStore (sorted by epoch ascending)
+	if noteStore := n.view.NoteStore(); noteStore != nil {
+		var notes []*discovery.Note
+		if err := noteStore.ForEach(func(item *discovery.Note) error {
+			if item != nil && (n.self == nil || item.Id() != n.self.Id) {
+				notes = append(notes, item)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("scan persisted notes: %w", err)
+		}
+		slices.SortFunc(notes, func(a, b *discovery.Note) int {
+			return cmp.Compare(a.Epoch(), b.Epoch())
+		})
+		for _, note := range notes {
+			peer, err := n.validateNote(note)
+			if err != nil || peer == nil {
+				continue
+			}
+			if err := n.applyVerifiedNote(note, peer); err != nil && !errors.Is(err, errOldNote) {
+				log.Debug("hydrate: failed to apply persisted note", "peer", peer.Id, "epoch", note.Epoch(), "err", err)
+			}
+		}
+	}
+
+	// 3. Accusations -> activeAccusations + timers (sorted by epoch ascending)
+	if accStore := n.view.AccusationStore(); accStore != nil {
+		var accs []*discovery.Accusation
+		if err := accStore.ForEach(func(item *discovery.Accusation) error {
+			if item != nil {
+				accs = append(accs, item)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("scan persisted accusations: %w", err)
+		}
+		slices.SortFunc(accs, func(a, b *discovery.Accusation) int {
+			return cmp.Compare(a.Epoch(), b.Epoch())
+		})
+		for _, acc := range accs {
+			accuser, err := n.validateAccusation(acc)
+			if err != nil || accuser == nil {
+				continue
+			}
+			if err := n.applyVerifiedAccusation(acc, accuser); err != nil {
+				if !errors.Is(err, errAccAlreadyExists) &&
+					!errors.Is(err, errInvalidEpoch) &&
+					!errors.Is(err, errInvalidAccuser) &&
+					!errors.Is(err, errDisabledRing) &&
+					!errors.Is(err, errInvalidSelfAccusation) {
+					log.Debug("hydrate: failed to apply persisted accusation", "err", err)
+				}
+			}
+		}
+	}
+
+	// 4. ServiceNotes -> ServiceDirectory (sorted by epoch ascending)
+	if svcStore := n.view.ServiceStore(); svcStore != nil && n.view.ServiceDirectory() != nil {
+		var svcNotes []*discovery.ServiceNote
+		if err := svcStore.ForEach(func(item *discovery.ServiceNote) error {
+			if item != nil {
+				svcNotes = append(svcNotes, item)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("scan persisted service notes: %w", err)
+		}
+		slices.SortFunc(svcNotes, func(a, b *discovery.ServiceNote) int {
+			return cmp.Compare(a.Epoch(), b.Epoch())
+		})
+		for _, sn := range svcNotes {
+			if n.self != nil && sn.Id() == n.self.Id {
+				r, s := sn.Signature()
+				if len(r) == 0 || len(s) == 0 || !n.cs.Verify(sn.UnsignedBytes(), r, s, n.self.PublicKey()) {
+					continue
+				}
+			} else if err := n.validateServiceNote(sn); err != nil {
+				continue
+			}
+			n.view.ServiceDirectory().PromoteServiceNote(sn, n.livePeerLookup)
+		}
+	}
+
+	// 5. ServiceAccusations -> ServiceDirectory (sorted by serviceVersion ascending)
+	if svcAccStore := n.view.ServiceAccusationStore(); svcAccStore != nil && n.view.ServiceDirectory() != nil {
+		var svcAccs []*discovery.ServiceAccusation
+		if err := svcAccStore.ForEach(func(item *discovery.ServiceAccusation) error {
+			if item != nil {
+				svcAccs = append(svcAccs, item)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("scan persisted service accusations: %w", err)
+		}
+		slices.SortFunc(svcAccs, func(a, b *discovery.ServiceAccusation) int {
+			return cmp.Compare(a.ServiceVersion(), b.ServiceVersion())
+		})
+		for _, sa := range svcAccs {
+			if err := n.validateServiceAccusation(sa); err != nil {
+				continue
+			}
+			if _, err := n.view.ServiceDirectory().ValidateAndPromoteAccusation(sa, n.livePeerLookup); err != nil {
+				if !errors.Is(err, discovery.ErrServiceAccAlreadyExists) &&
+					!errors.Is(err, discovery.ErrInvalidServiceVersion) &&
+					!errors.Is(err, discovery.ErrInvalidServiceAccuser) &&
+					!errors.Is(err, discovery.ErrServiceNotHosted) {
+					log.Debug("hydrate: failed to apply persisted service accusation", "err", err)
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // isStopped safely reports whether teardown has already been initiated on this node.
@@ -279,6 +452,12 @@ func (n *Node) Stop() {
 
 	if n.comm != nil {
 		n.comm.Stop()
+	}
+
+	if n.view != nil {
+		if err := n.view.Close(); err != nil {
+			log.Error("failed to close view control stores", "err", err)
+		}
 	}
 }
 

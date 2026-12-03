@@ -24,5 +24,12 @@ data_plane_stream_window_bytes: 0
 data_plane_conn_window_bytes: 0
 data_plane_max_streams_per_conn: 0
 
+# Persistent Fireflies control store (certs, notes, accusations, services, service_accs).
+# Empty string keeps control stores in memory; set a local path (e.g. /var/lib/ifrit/control)
+# to persist across restarts via Pebble v2.
+control_store_dir: ""
+# Write durability for control store: "always" (fsync every write, default) or "never" (OS page cache).
+control_store_sync_mode: "always"
+
 # Visualizer update interval (in seconds)
 viz_update_interval: 10

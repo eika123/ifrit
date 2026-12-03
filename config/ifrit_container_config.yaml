@@ -23,4 +23,8 @@ data_plane_stream_window_bytes: 0
 data_plane_conn_window_bytes: 0
 data_plane_max_streams_per_conn: 0
 
+# Persistent Fireflies control store (empty = in-memory; set e.g. /var/lib/ifrit/control to persist)
+control_store_dir: ""
+control_store_sync_mode: "always"
+
 viz_update_interval: 10

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math/bits"
 	"sync"
 	"time"
@@ -74,6 +75,9 @@ type View struct {
 	cm connectionManager
 	s  signer
 
+	closer    io.Closer
+	closeOnce sync.Once
+
 	exitChan chan bool
 }
 
@@ -101,6 +105,7 @@ type ViewStores struct {
 	Accusations    reconcile.Store[*Accusation]
 	Services       reconcile.Store[*ServiceNote]
 	ServiceAccs    reconcile.Store[*ServiceAccusation]
+	Closer         io.Closer     // optional shared backing engine closer released by View.Close()
 	RemovalTimeout time.Duration // defaults to 60s when <= 0
 	UpdateInterval time.Duration // defaults to 10s when <= 0
 }
@@ -221,6 +226,7 @@ func NewView(numRings uint32, cert *x509.Certificate, cm connectionManager, s si
 		currMonitorRing:   1,
 		self:              self,
 		cm:                cm,
+		closer:            vs.Closer,
 		exitChan:          make(chan bool, 1),
 		s:                 s,
 
@@ -232,18 +238,53 @@ func NewView(numRings uint32, cert *x509.Certificate, cm connectionManager, s si
 		mask = setBit(mask, i)
 	}
 
-	localNote := &Note{
-		epoch: 1,
-		mask:  mask,
-		id:    self.Id,
+	// Preserve or monotonically advance our self note across restarts when noteStore is persistent.
+	var highestSelfNote *Note
+	if err := noteStore.ForEach(func(n *Note) error {
+		if n != nil && n.id == self.Id {
+			if highestSelfNote == nil || n.epoch > highestSelfNote.epoch {
+				highestSelfNote = n
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("scan persisted self notes: %w", err)
 	}
 
-	err = v.signLocalNote(localNote)
-	if err != nil {
-		return nil, err
+	if highestSelfNote != nil && highestSelfNote.HasSignature() && validMask(highestSelfNote.mask, numRings, maxByz) == nil {
+		v.deactivatedRings = numRings - uint32(bits.OnesCount32(highestSelfNote.mask))
+		v.activeNotes.AddItem(digestmaps.VersionedItem[*Note]{
+			Item:    highestSelfNote,
+			Version: highestSelfNote.epoch,
+		})
+	} else {
+		nextEpoch := uint64(1)
+		if highestSelfNote != nil {
+			nextEpoch = highestSelfNote.epoch + 1
+		}
+		localNote := &Note{
+			epoch: nextEpoch,
+			mask:  mask,
+			id:    self.Id,
+		}
+		if err = v.signLocalNote(localNote); err != nil {
+			return nil, err
+		}
 	}
 
 	return v, nil
+}
+
+// Close releases any persistent storage engine attached via ViewStores.Closer.
+// Call only after all background view, gossip, monitor, and gRPC goroutines have stopped.
+func (v *View) Close() error {
+	var closeErr error
+	v.closeOnce.Do(func() {
+		if v.closer != nil {
+			closeErr = v.closer.Close()
+		}
+	})
+	return closeErr
 }
 
 // Start begins the periodic timeout checking routine, which monitors accused peers

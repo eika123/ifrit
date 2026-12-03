@@ -102,7 +102,7 @@ func TestAdversarialPolicy_EndToEndRebuttalDispatch(t *testing.T) {
 	cs := &cryptoStub{priv: priv}
 	comm := &commStub{}
 
-	vs, err := newControlViewStores("naive")
+	vs, err := newControlViewStores(Options{ReconciliationStrategy: "naive"})
 	require.NoError(t, err)
 	v, err := discovery.NewView(1, selfCert, comm, cs, vs)
 	require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestByzantine_MaskUpperBitImmunityBypass(t *testing.T) {
 	comm := &commStub{}
 
 	// Cluster configured with numRings = 3 (maxByz = 1)
-	vs, err := newControlViewStores("naive")
+	vs, err := newControlViewStores(Options{ReconciliationStrategy: "naive"})
 	require.NoError(t, err)
 	v, err := discovery.NewView(3, selfCert, comm, cs, vs)
 	require.NoError(t, err)

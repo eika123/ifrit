@@ -3,7 +3,14 @@ package core
 import (
 	"strings"
 	"time"
+
+	"github.com/eika123/ifrit/digestmaps"
 )
+
+// ControlEngineFactory opens a digestmaps.KVEngine at dir for Fireflies control store
+// persistence (certs, notes, accusations, services, service_accs). When nil, Pebble v2
+// (pebblekv.OpenDir) is used whenever ControlStoreDir is non-empty.
+type ControlEngineFactory func(dir string, valueSepMinSize int) (digestmaps.KVEngine, error)
 
 // Options configures a Fireflies Node at construction time.
 // Zero-valued fields fall back to DefaultOptions() when passed to NewNode.
@@ -20,6 +27,15 @@ type Options struct {
 	UseViz                 bool
 	VizAddr                string
 	VizUpdateInterval      time.Duration
+
+	// ControlStoreDir enables persistent Fireflies control stores (all 5 stores share
+	// one KVEngine via key prefixes) when non-empty. Empty string uses in-memory stores.
+	ControlStoreDir string
+	// ControlStoreSyncMode controls fsync durability for control store writes:
+	// "always" (default, fsync every write) or "never" (OS page cache writeback).
+	ControlStoreSyncMode string
+	// ControlEngineFactory optionally overrides Pebble v2 for benchmarking/custom engines.
+	ControlEngineFactory ControlEngineFactory
 }
 
 // DefaultOptions returns standard Node configuration defaults.
@@ -34,6 +50,7 @@ func DefaultOptions() Options {
 		ReconciliationStrategy: "riblt",
 		SyncConfig:             DefaultSyncConfig(),
 		VizUpdateInterval:      10 * time.Second,
+		ControlStoreSyncMode:   "always",
 	}
 }
 
@@ -68,6 +85,10 @@ func (o Options) withDefaults() Options {
 	}
 	if o.VizUpdateInterval <= 0 {
 		o.VizUpdateInterval = def.VizUpdateInterval
+	}
+	o.ControlStoreSyncMode = strings.ToLower(strings.TrimSpace(o.ControlStoreSyncMode))
+	if o.ControlStoreSyncMode == "" {
+		o.ControlStoreSyncMode = def.ControlStoreSyncMode
 	}
 	return o
 }

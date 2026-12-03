@@ -235,7 +235,11 @@ func (s *Service) pollManifestDigestSample(
 	for _, p := range peers {
 		go func(peer discovery.PeerInfo) {
 			if peer.ID == selfID {
-				_, d, ok := s.manifestsIdx.Get(bucket, key)
+				d, _, ok, err := s.manifests.GetDigest(bucket, key)
+				if err != nil {
+					results <- res{found: false}
+					return
+				}
 				results <- res{found: ok, digest: d}
 				return
 			}

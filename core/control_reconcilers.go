@@ -13,6 +13,7 @@ import (
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
+	"github.com/eika123/ifrit/digestmaps/pebblekv"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/reconcile/naive"
@@ -156,8 +157,136 @@ func isNaiveStrategy(strategy string) bool {
 	return s == "naive" || s == naive.ProtocolName
 }
 
-func newControlViewStores(strategy string) (*discovery.ViewStores, error) {
-	if isNaiveStrategy(strategy) {
+func wrapControlStore[T any](
+	base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol],
+	useNaive bool,
+) (reconcile.Store[T], error) {
+	if useNaive {
+		return naive.WrapStore(base), nil
+	}
+	return ratelessIBLT.WrapStore(base)
+}
+
+func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
+	useNaive := isNaiveStrategy(cfg.ReconciliationStrategy)
+
+	if cfg.ControlStoreDir != "" {
+		syncMode, err := digestmaps.ParseSyncMode(cfg.ControlStoreSyncMode, digestmaps.SyncAlways)
+		if err != nil {
+			return nil, fmt.Errorf("control store sync mode: %w", err)
+		}
+		factory := cfg.ControlEngineFactory
+		if factory == nil {
+			factory = pebblekv.OpenDir
+		}
+		eng, err := factory(cfg.ControlStoreDir, pebblekv.DefaultValueSeparationMinSize)
+		if err != nil {
+			return nil, fmt.Errorf("open control kv engine %q: %w", cfg.ControlStoreDir, err)
+		}
+		closeOnErr := func() {
+			if closeErr := eng.Close(); closeErr != nil {
+				log.Warn("failed to close control kv engine during rollback", "err", closeErr)
+			}
+		}
+
+		certsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*pki.Certificate]{
+			Engine:             eng,
+			Namespace:          "certs",
+			Hasher:             digestmaps.MustDefaultHasher[*pki.Certificate](),
+			Codec:              certCodec{},
+			SyncMode:           syncMode,
+			CloseEngineOnClose: false,
+		})
+		if err != nil {
+			closeOnErr()
+			return nil, fmt.Errorf("open certs kv store: %w", err)
+		}
+		notesKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.Note]{
+			Engine:             eng,
+			Namespace:          "notes",
+			Hasher:             digestmaps.MustDefaultHasher[*discovery.Note](),
+			Codec:              noteCodec{},
+			SyncMode:           syncMode,
+			CloseEngineOnClose: false,
+		})
+		if err != nil {
+			closeOnErr()
+			return nil, fmt.Errorf("open notes kv store: %w", err)
+		}
+		accsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.Accusation]{
+			Engine:             eng,
+			Namespace:          "accs",
+			Hasher:             digestmaps.MustDefaultHasher[*discovery.Accusation](),
+			Codec:              accusationCodec{},
+			SyncMode:           syncMode,
+			CloseEngineOnClose: false,
+		})
+		if err != nil {
+			closeOnErr()
+			return nil, fmt.Errorf("open accusations kv store: %w", err)
+		}
+		servicesKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.ServiceNote]{
+			Engine:             eng,
+			Namespace:          "services",
+			Hasher:             digestmaps.MustDefaultHasher[*discovery.ServiceNote](),
+			Codec:              serviceNoteCodec{},
+			SyncMode:           syncMode,
+			CloseEngineOnClose: false,
+		})
+		if err != nil {
+			closeOnErr()
+			return nil, fmt.Errorf("open services kv store: %w", err)
+		}
+		serviceAccsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.ServiceAccusation]{
+			Engine:             eng,
+			Namespace:          "service_accs",
+			Hasher:             digestmaps.MustDefaultHasher[*discovery.ServiceAccusation](),
+			Codec:              serviceAccusationCodec{},
+			SyncMode:           syncMode,
+			CloseEngineOnClose: false,
+		})
+		if err != nil {
+			closeOnErr()
+			return nil, fmt.Errorf("open service accusations kv store: %w", err)
+		}
+
+		certs, err := wrapControlStore[*pki.Certificate](certsKV, useNaive)
+		if err != nil {
+			closeOnErr()
+			return nil, err
+		}
+		notes, err := wrapControlStore[*discovery.Note](notesKV, useNaive)
+		if err != nil {
+			closeOnErr()
+			return nil, err
+		}
+		accs, err := wrapControlStore[*discovery.Accusation](accsKV, useNaive)
+		if err != nil {
+			closeOnErr()
+			return nil, err
+		}
+		services, err := wrapControlStore[*discovery.ServiceNote](servicesKV, useNaive)
+		if err != nil {
+			closeOnErr()
+			return nil, err
+		}
+		serviceAccs, err := wrapControlStore[*discovery.ServiceAccusation](serviceAccsKV, useNaive)
+		if err != nil {
+			closeOnErr()
+			return nil, err
+		}
+
+		return &discovery.ViewStores{
+			Certs:       certs,
+			Notes:       notes,
+			Accusations: accs,
+			Services:    services,
+			ServiceAccs: serviceAccs,
+			Closer:      eng,
+		}, nil
+	}
+
+	if useNaive {
 		certs, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*pki.Certificate]())
 		if err != nil {
 			return nil, err

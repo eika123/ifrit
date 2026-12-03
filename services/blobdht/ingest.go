@@ -142,26 +142,36 @@ func (s *Service) Put(
 
 	// For idempotency checks on Phase 1 write-once objects, compare chunk digests + metadata
 	// if bucket/key already exists (ignoring CreatedUnixNano/PublisherId differences).
-	if existing, existingDigest, exists := s.manifestsIdx.Get(bucket, key); exists {
+	s.manifestPutMu.Lock()
+	existing, existingDigest, exists, err := s.manifests.Get(bucket, key)
+	if err != nil {
+		s.manifestPutMu.Unlock()
+		return nil, false, fmt.Errorf("blobdht: check existing manifest: %w", err)
+	}
+	if exists {
+		s.manifestPutMu.Unlock()
 		if manifestsHaveIdenticalContent(existing, manifest) {
 			return BuildUploadReceipt(existing, existingDigest, hex.EncodeToString([]byte(selfID)), s.cfg.Partitions), false, nil
 		}
 		return nil, false, ErrObjectExists
 	}
 
-	entry, created, err := s.manifestsIdx.PutLocal(manifest)
+	entryDigest, err := ManifestDigest(manifest)
 	if err != nil {
+		s.manifestPutMu.Unlock()
 		return nil, false, err
 	}
+	_, created, err := s.manifestsStore.Insert(manifest)
+	s.manifestPutMu.Unlock()
+	if err != nil {
+		return nil, false, fmt.Errorf("blobdht: insert manifest: %w", err)
+	}
 	if created {
-		if _, _, err := s.manifestsStore.Insert(entry.manifest); err != nil {
-			return nil, false, fmt.Errorf("blobdht: insert manifest: %w", err)
-		}
-		s.promoteManifestChunks(entry.manifest)
+		s.promoteManifestChunks(manifest)
 		s.sendCommitHints(ctx, stagedByPeer)
 	}
 
-	return BuildUploadReceipt(entry.manifest, entry.digest, hex.EncodeToString([]byte(selfID)), s.cfg.Partitions), created, nil
+	return BuildUploadReceipt(manifest, entryDigest, hex.EncodeToString([]byte(selfID)), s.cfg.Partitions), created, nil
 }
 
 // streamAndStageChunks reads r in fixed-size chunks, hashes each chunk, and fans out

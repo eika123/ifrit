@@ -97,7 +97,11 @@ func (s *Service) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleListBuckets(w http.ResponseWriter, r *http.Request) {
-	buckets := s.ListBuckets()
+	buckets, err := s.ListBuckets()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("list buckets failed: %v", err), http.StatusInternalServerError)
+		return
+	}
 	if wantsHTML(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -125,7 +129,11 @@ func (s *Service) handleListBucket(w http.ResponseWriter, r *http.Request, bucke
 		return
 	}
 	prefix := r.URL.Query().Get("prefix")
-	objects := s.ListPrefix(bucket, prefix)
+	objects, err := s.ListPrefix(bucket, prefix)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("list prefix failed: %v", err), http.StatusInternalServerError)
+		return
+	}
 	if wantsHTML(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)

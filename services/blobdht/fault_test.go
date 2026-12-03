@@ -195,10 +195,10 @@ func TestFault_ByzantineGatewayBlackholeEquivocationAndChunkWithholding(t *testi
 
 	// Wait until non-ingest nodes converge on evilManifest, then client's VerifyClusterCommit MUST catch equivocation!
 	require.Eventually(t, func() bool {
-		_, _, ok1 := svcs[1].manifestsIdx.Get("b", "equiv.bin")
-		_, _, ok2 := svcs[2].manifestsIdx.Get("b", "equiv.bin")
-		_, _, ok3 := svcs[3].manifestsIdx.Get("b", "equiv.bin")
-		return ok1 && ok2 && ok3
+		_, _, ok1, err1 := svcs[1].manifests.Get("b", "equiv.bin")
+		_, _, ok2, err2 := svcs[2].manifests.Get("b", "equiv.bin")
+		_, _, ok3, err3 := svcs[3].manifests.Get("b", "equiv.bin")
+		return err1 == nil && err2 == nil && err3 == nil && ok1 && ok2 && ok3
 	}, 8*time.Second, 100*time.Millisecond)
 
 	equivCtx, equivCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -217,9 +217,8 @@ func TestFault_ByzantineGatewayBlackholeEquivocationAndChunkWithholding(t *testi
 	wDigest, err := ManifestDigest(withheldM)
 	require.NoError(t, err)
 	wReceipt := BuildUploadReceipt(withheldM, wDigest, ingestPeerHex, 1)
-	_, _, err = svcs[0].manifestsIdx.PutLocal(withheldM)
+	_, _, err = svcs[0].manifestsStore.Insert(withheldM)
 	require.NoError(t, err)
-	svcs[0].manifestsStore.Insert(withheldM)
 
 	whCtx, whCancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer whCancel()
@@ -270,7 +269,7 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 			if s.LocalCommittedChunkCount() < len(receipt.Chunks) {
 				return false
 			}
-			if _, _, ok := s.manifestsIdx.Get("movies", "resilient.bin"); !ok {
+			if _, _, ok, err := s.manifests.Get("movies", "resilient.bin"); err != nil || !ok {
 				return false
 			}
 		}
@@ -314,23 +313,29 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 	// manifest index with a forged manifest. Honest nodes 0 & 2 don't agree unless 2/3 agree,
 	// so keep node 0 & node 2 honest? Better: put honest digest on node 0 & node 1, make node 1
 	// serve a TAMPERED manifest in Phase 2 while still voting honest D* in Phase 1!
-	honestM, honestD, ok := svcs[0].manifestsIdx.Get("movies", "resilient.bin")
+	honestM, honestD, ok, err := svcs[0].manifests.Get("movies", "resilient.bin")
+	require.NoError(t, err)
 	require.True(t, ok)
 
 	// Inject a Phase 2 liar on node 1: same key holds honestD as its digest, but a TAMPERED manifest struct!
-	tamperedM := proto.Clone(honestM).(*blobdhtpb.Manifest)
+	tamperedM, ok := proto.Clone(honestM).(*blobdhtpb.Manifest)
+	require.True(t, ok)
 	tamperedM.ContentType = "evil/tampered"
-	svcs[1].manifestsIdx.mu.Lock()
-	svcs[1].manifestsIdx.byKey[ObjectPath("movies", "resilient.bin")] = manifestEntry{
+	mem1, ok := svcs[1].manifests.(*memManifestStore)
+	require.True(t, ok)
+	mem1.mu.Lock()
+	mem1.byKey[ObjectPath("movies", "resilient.bin")] = manifestEntry{
 		manifest: tamperedM,
 		digest:   honestD, // lies in Phase 1 by voting for honestD!
 	}
-	svcs[1].manifestsIdx.mu.Unlock()
+	mem1.mu.Unlock()
 
 	// Clear node 2's local manifest so node 2 MUST fetch preimage remotely from V(honestD) = {node 0, node 1}!
-	svcs[2].manifestsIdx.mu.Lock()
-	delete(svcs[2].manifestsIdx.byKey, ObjectPath("movies", "resilient.bin"))
-	svcs[2].manifestsIdx.mu.Unlock()
+	mem2, ok := svcs[2].manifests.(*memManifestStore)
+	require.True(t, ok)
+	mem2.mu.Lock()
+	delete(mem2.byKey, ObjectPath("movies", "resilient.bin"))
+	mem2.mu.Unlock()
 
 	// Run multiple resolutions so random voter shuffle hits liar node 1 first ~50% of the time:
 	// Phase 2 must reject node 1's tampered manifest (ManifestDigest != honestD) and recover from node 0!

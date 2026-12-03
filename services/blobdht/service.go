@@ -1,16 +1,17 @@
 package blobdht
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/digestmaps"
+	"github.com/eika123/ifrit/digestmaps/pebblekv"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
 	"github.com/eika123/ifrit/services"
 	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
@@ -52,10 +53,15 @@ type Service struct {
 	partEp   *services.Endpoint
 	rpcMux   *blobRPCMux
 
+	manifests      ManifestStore
+	ownsManifests  bool
 	manifestsStore *ratelessIBLT.ReconcilableStore[*blobdhtpb.Manifest]
-	manifestsIdx   *manifestIndex
-	chunksStore    *ratelessIBLT.ReconcilableStore[*blobdhtpb.Chunk]
-	staging        *stagingCache
+	manifestPutMu  sync.Mutex
+
+	chunks      ChunkStore
+	ownsChunks  bool
+	chunksStore *ratelessIBLT.ReconcilableStore[*blobdhtpb.Chunk]
+	staging     *stagingCache
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -63,10 +69,12 @@ type Service struct {
 }
 
 // Open initializes a BlobDHT Service on host under serviceID:
-//  1. Joins the global service "<serviceID>" hosting the reconciled manifests store.
-//  2. Joins the deterministic partition sub-service "<serviceID>.p<k>" hosting the
+//  1. Opens or uses the configured ManifestStore and ChunkStore (in-memory when DataDir
+//     is empty; Pebble v2 or custom EngineFactory when DataDir is set) plus staging cache.
+//  2. Joins the global service "<serviceID>" hosting the reconciled manifests store.
+//  3. Joins the deterministic partition sub-service "<serviceID>.p<k>" hosting the
 //     strictly intra-partition reconciled chunks store.
-//  3. Mounts both endpoints and the BlobDHT gRPC service onto a shared services.DataPlane
+//  4. Mounts both endpoints and the BlobDHT gRPC service onto a shared services.DataPlane
 //     (when configured), offloading chunk streaming and intra-partition chunk anti-entropy
 //     off the Fireflies control gRPC server.
 func Open(host services.Host, serviceID string, opts ...Option) (*Service, error) {
@@ -95,6 +103,122 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		return nil, fmt.Errorf("blobdht: partition service id %q invalid: %w", partSvcID, err)
 	}
 
+	closeLogged := func(name string, fn func() error) {
+		if err := fn(); err != nil {
+			log.Warn("blobdht: rollback close failed", "service", serviceID, "resource", name, "err", err)
+		}
+	}
+
+	// 1. Open ManifestStore, ChunkStore, and staging cache BEFORE joining endpoints so
+	//    any persisted state is ready to serve and reconcile immediately on startup.
+	engineFactory := cfg.EngineFactory
+	if engineFactory == nil {
+		engineFactory = pebblekv.OpenDir
+	}
+
+	var (
+		manifests     ManifestStore
+		ownsManifests bool
+	)
+	if cfg.ManifestStore != nil {
+		manifests = cfg.ManifestStore
+	} else if cfg.DataDir != "" {
+		manifestDir := filepath.Join(cfg.DataDir, serviceID, "manifests")
+		eng, err := engineFactory(manifestDir, pebblekv.DefaultValueSeparationMinSize)
+		if err != nil {
+			return nil, fmt.Errorf("blobdht: open manifest kv engine %q: %w", manifestDir, err)
+		}
+		kvManifests, err := NewKVManifestStore(KVManifestStoreConfig{
+			Engine:             eng,
+			SyncMode:           cfg.ManifestSyncMode,
+			CloseEngineOnClose: true,
+		})
+		if err != nil {
+			closeLogged("manifest_engine", eng.Close)
+			return nil, err
+		}
+		manifests = kvManifests
+		ownsManifests = true
+	} else {
+		manifests = newMemManifestStore()
+		ownsManifests = true
+	}
+
+	closeManifests := func() {
+		if ownsManifests && manifests != nil {
+			closeLogged("manifests_store", manifests.Close)
+		}
+	}
+
+	var (
+		chunks     ChunkStore
+		ownsChunks bool
+	)
+	if cfg.ChunkStore != nil {
+		chunks = cfg.ChunkStore
+	} else if cfg.DataDir != "" {
+		chunkDir := filepath.Join(cfg.DataDir, serviceID, fmt.Sprintf("chunks-p%d", selfPart))
+		eng, err := engineFactory(chunkDir, pebblekv.DefaultValueSeparationMinSize)
+		if err != nil {
+			closeManifests()
+			return nil, fmt.Errorf("blobdht: open chunk kv engine %q: %w", chunkDir, err)
+		}
+		kvChunks, err := NewKVChunkStore(KVChunkStoreConfig{
+			Engine:             eng,
+			Namespace:          "chunks",
+			SyncMode:           cfg.ChunkSyncMode,
+			CloseEngineOnClose: true,
+		})
+		if err != nil {
+			closeLogged("chunk_engine", eng.Close)
+			closeManifests()
+			return nil, err
+		}
+		chunks = kvChunks
+		ownsChunks = true
+	} else {
+		chunks = newMemChunkStore()
+		ownsChunks = true
+	}
+
+	closeStores := func() {
+		if ownsChunks && chunks != nil {
+			closeLogged("chunks_store", chunks.Close)
+		}
+		closeManifests()
+	}
+
+	stagingDir := cfg.StagingDir
+	if stagingDir == "" && cfg.DataDir != "" {
+		stagingDir = filepath.Join(cfg.DataDir, serviceID, "staging")
+	}
+	staging, err := newStagingCacheWithConfig(StagingConfig{
+		MaxMemBytes:  cfg.StagingMaxBytes,
+		MaxDiskBytes: cfg.StagingMaxDiskBytes,
+		Dir:          stagingDir,
+		TTL:          cfg.StagingTTL,
+	})
+	if err != nil {
+		closeStores()
+		return nil, err
+	}
+
+	closeLocalState := func() {
+		closeLogged("staging_cache", staging.Close)
+		closeStores()
+	}
+
+	manifestsStore, err := ratelessIBLT.WrapStore(manifests)
+	if err != nil {
+		closeLocalState()
+		return nil, fmt.Errorf("blobdht: wrap manifests store: %w", err)
+	}
+	chunksStore, err := ratelessIBLT.WrapStore(chunks)
+	if err != nil {
+		closeLocalState()
+		return nil, fmt.Errorf("blobdht: wrap chunks store: %w", err)
+	}
+
 	var (
 		dp     *services.DataPlane
 		ownsDP bool
@@ -104,16 +228,12 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	} else if cfg.hasDataPlaneCfg && (cfg.DataPlane.GRPCServers != 0 || cfg.DataPlane.ConnsPerServer != 0 || len(cfg.DataPlane.Ports) > 0) {
 		dp, err = services.NewDataPlane(host, cfg.DataPlane)
 		if err != nil {
+			closeLocalState()
 			return nil, err
 		}
 		ownsDP = true
 	}
 
-	closeLogged := func(name string, fn func() error) {
-		if err := fn(); err != nil {
-			log.Warn("blobdht: rollback close failed", "service", serviceID, "resource", name, "err", err)
-		}
-	}
 	cleanupDP := func() {
 		if ownsDP && dp != nil {
 			closeLogged("data_plane", dp.Close)
@@ -130,12 +250,14 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	globalEp, err := services.NewEndpoint(host, serviceID, globalOpts...)
 	if err != nil {
 		cleanupDP()
+		closeLocalState()
 		return nil, err
 	}
 	partEp, err := services.NewEndpoint(host, partSvcID, partOpts...)
 	if err != nil {
 		closeLogged("global_endpoint", globalEp.Close)
 		cleanupDP()
+		closeLocalState()
 		return nil, err
 	}
 
@@ -143,17 +265,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		closeLogged("partition_endpoint", partEp.Close)
 		closeLogged("global_endpoint", globalEp.Close)
 		cleanupDP()
-	}
-
-	manifestsStore, err := ratelessIBLT.NewReconcilableStore(hashManifest)
-	if err != nil {
-		rollbackEndpoints()
-		return nil, err
-	}
-	chunksStore, err := ratelessIBLT.NewReconcilableStore(hashChunk)
-	if err != nil {
-		rollbackEndpoints()
-		return nil, err
+		closeLocalState()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -168,10 +280,13 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		ownsDP:         ownsDP,
 		globalEp:       globalEp,
 		partEp:         partEp,
+		manifests:      manifests,
+		ownsManifests:  ownsManifests,
 		manifestsStore: manifestsStore,
-		manifestsIdx:   newManifestIndex(),
+		chunks:         chunks,
+		ownsChunks:     ownsChunks,
 		chunksStore:    chunksStore,
-		staging:        newStagingCache(cfg.StagingMaxBytes, cfg.StagingTTL),
+		staging:        staging,
 		ctx:            ctx,
 		cancel:         cancel,
 	}
@@ -191,7 +306,6 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 			if _, _, err := manifestsStore.Insert(m); err != nil {
 				return fmt.Errorf("blobdht: insert reconciled manifest: %w", err)
 			}
-			svc.manifestsIdx.PutReconciled(m)
 			svc.promoteManifestChunks(m)
 			return nil
 		}),
@@ -201,7 +315,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 	}
 
 	// Attach strictly intra-partition chunks store (reconciled ONLY across <serviceID>.p<selfPart>,
-	// offloaded onto DataPlane by Phase 0's AttachStore).
+	// offloaded onto DataPlane by AttachStore).
 	if err := services.AttachStore(partEp, "chunks", chunksStore,
 		services.WithStoreDetector(chunkTamperDetector{
 			host:          host,
@@ -268,27 +382,20 @@ func (s *Service) LocalCommittedChunkCount() int { return s.chunksStore.Size() }
 // LocalStagedChunkCount returns the number of currently staged uncommitted chunks on this node.
 func (s *Service) LocalStagedChunkCount() int { return s.staging.Len() }
 
-// HasLocalCommittedChunk reports whether digest is in this node's committed partition store.
+// HasLocalCommittedChunk reports whether digest is in this node's committed partition store
+// using an O(1) in-memory lookup with zero disk I/O.
 func (s *Service) HasLocalCommittedChunk(digest digestmaps.Digest) bool {
-	chunk, ok, err := s.chunksStore.GetByDigest(digest.Symbol())
-	if err != nil {
-		log.Error("blobdht: chunksStore.GetByDigest failed", "service", s.serviceID, "err", err)
-		return false
-	}
-	return ok && chunk != nil && bytes.Equal(chunk.GetDigest(), digest[:])
+	return s.chunks.HasChunk(digest)
 }
 
-// getLocalCommittedChunk retrieves a cloned copy of the committed chunk bytes for digest.
+// getLocalCommittedChunk retrieves an owned copy of the committed chunk bytes for digest.
 func (s *Service) getLocalCommittedChunk(digest digestmaps.Digest) ([]byte, bool) {
-	chunk, ok, err := s.chunksStore.GetByDigest(digest.Symbol())
+	data, ok, err := s.chunks.GetChunk(digest)
 	if err != nil {
-		log.Error("blobdht: chunksStore.GetByDigest failed", "service", s.serviceID, "err", err)
+		log.Error("blobdht: chunks.GetChunk failed", "service", s.serviceID, "err", err)
 		return nil, false
 	}
-	if !ok || chunk == nil || !bytes.Equal(chunk.GetDigest(), digest[:]) {
-		return nil, false
-	}
-	return slices.Clone(chunk.GetData()), true
+	return data, ok
 }
 
 // Readiness evaluates the node's live bootstrap readiness against its configured FaultToleranceMode.
@@ -408,41 +515,18 @@ func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 }
 
 // ListBuckets returns the sorted list of buckets present in this node's manifest store.
-func (s *Service) ListBuckets() []string {
-	return s.manifestsIdx.ListBuckets()
-}
-
-// ObjectSummary describes an object returned by ListPrefix.
-type ObjectSummary struct {
-	Bucket         string `json:"bucket"`
-	Key            string `json:"key"`
-	TotalSize      uint64 `json:"total_size"`
-	ChunkSize      uint32 `json:"chunk_size"`
-	ChunkCount     int    `json:"chunk_count"`
-	ContentType    string `json:"content_type"`
-	ManifestDigest string `json:"manifest_digest"`
+func (s *Service) ListBuckets() ([]string, error) {
+	return s.manifests.ListBuckets()
 }
 
 // ListPrefix returns sorted object summaries in bucket whose key starts with prefix.
-func (s *Service) ListPrefix(bucket, prefix string) []ObjectSummary {
-	entries := s.manifestsIdx.ListPrefix(bucket, prefix)
-	out := make([]ObjectSummary, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, ObjectSummary{
-			Bucket:         e.manifest.GetBucket(),
-			Key:            e.manifest.GetKey(),
-			TotalSize:      e.manifest.GetTotalSize(),
-			ChunkSize:      e.manifest.GetChunkSize(),
-			ChunkCount:     len(e.manifest.GetChunkDigests()),
-			ContentType:    e.manifest.GetContentType(),
-			ManifestDigest: fmt.Sprintf("%x", e.digest),
-		})
-	}
-	return out
+func (s *Service) ListPrefix(bucket, prefix string) ([]ObjectSummary, error) {
+	return s.manifests.ListPrefix(bucket, prefix)
 }
 
-// Close detaches the gRPC handler, stops the staging sweeper, unregisters both global
-// and partition endpoints, and closes any privately owned DataPlane.
+// Close detaches the gRPC handler, stops background reconciliation endpoints BEFORE
+// closing local storage, cleans up staging spill files, closes owned persistent stores,
+// and closes any privately owned DataPlane.
 func (s *Service) Close() error {
 	var firstErr error
 	s.closeOnce.Do(func() {
@@ -455,6 +539,21 @@ func (s *Service) Close() error {
 		}
 		if err := s.globalEp.Close(); err != nil && firstErr == nil {
 			firstErr = err
+		}
+		if s.staging != nil {
+			if err := s.staging.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if s.ownsChunks && s.chunks != nil {
+			if err := s.chunks.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if s.ownsManifests && s.manifests != nil {
+			if err := s.manifests.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 		if s.ownsDP && s.dp != nil {
 			if err := s.dp.Close(); err != nil && firstErr == nil {

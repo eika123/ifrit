@@ -70,6 +70,9 @@ type Config struct {
 	VizAddr                string
 	VizUpdateInterval      time.Duration
 	DataPlaneDefaults      *comm.DataPlaneDefaults
+	ControlStoreDir        string
+	ControlStoreSyncMode   string
+	ControlEngineFactory   core.ControlEngineFactory
 }
 
 var (
@@ -539,6 +542,8 @@ func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
 	v.SetDefault("data_plane_stream_window_bytes", 0)
 	v.SetDefault("data_plane_conn_window_bytes", 0)
 	v.SetDefault("data_plane_max_streams_per_conn", 0)
+	v.SetDefault("control_store_dir", "")
+	v.SetDefault("control_store_sync_mode", "always")
 
 	dpDefaults := comm.DataPlaneDefaults{
 		MaxMsgBytes:       v.GetInt("data_plane_max_msg_bytes"),
@@ -565,6 +570,8 @@ func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
 			UseViz:                 v.GetBool("use_viz"),
 			VizAddr:                v.GetString("viz_addr"),
 			VizUpdateInterval:      time.Second * time.Duration(v.GetInt32("viz_update_interval")),
+			ControlStoreDir:        v.GetString("control_store_dir"),
+			ControlStoreSyncMode:   v.GetString("control_store_sync_mode"),
 		},
 	}
 
@@ -615,6 +622,15 @@ func resolveConfig(cfg *Config) (resolvedClientConfig, error) {
 	}
 	if cfg.DataPlaneDefaults != nil {
 		out.dataPlaneDefaults = cfg.DataPlaneDefaults.Sanitize()
+	}
+	if cfg.ControlStoreDir != "" {
+		out.nodeOpts.ControlStoreDir = cfg.ControlStoreDir
+	}
+	if cfg.ControlStoreSyncMode != "" {
+		out.nodeOpts.ControlStoreSyncMode = cfg.ControlStoreSyncMode
+	}
+	if cfg.ControlEngineFactory != nil {
+		out.nodeOpts.ControlEngineFactory = cfg.ControlEngineFactory
 	}
 
 	return out, nil

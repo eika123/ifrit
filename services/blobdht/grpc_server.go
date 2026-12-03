@@ -81,14 +81,17 @@ func (m *blobRPCMux) GetManifestDigest(ctx context.Context, req *blobdhtpb.GetMa
 	if err != nil {
 		return nil, err
 	}
-	manifest, digest, ok := svc.manifestsIdx.Get(req.GetBucket(), req.GetKey())
+	digest, version, ok, err := svc.manifests.GetDigest(req.GetBucket(), req.GetKey())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "get manifest digest: %v", err)
+	}
 	if !ok {
 		return &blobdhtpb.GetManifestDigestResponse{Found: false}, nil
 	}
 	return &blobdhtpb.GetManifestDigestResponse{
 		Found:          true,
 		ManifestDigest: digest[:],
-		Version:        manifest.GetVersion(),
+		Version:        version,
 	}, nil
 }
 
@@ -97,7 +100,10 @@ func (m *blobRPCMux) GetManifest(ctx context.Context, req *blobdhtpb.GetManifest
 	if err != nil {
 		return nil, err
 	}
-	manifest, _, ok := svc.manifestsIdx.Get(req.GetBucket(), req.GetKey())
+	manifest, _, ok, err := svc.manifests.Get(req.GetBucket(), req.GetKey())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "get manifest: %v", err)
+	}
 	if !ok {
 		return &blobdhtpb.GetManifestResponse{Found: false}, nil
 	}
