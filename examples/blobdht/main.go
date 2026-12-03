@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,13 +21,56 @@ import (
 	"github.com/eika123/ifrit/services/blobdht"
 )
 
+// parseByteSize parses byte counts given as plain integers ("134217728") or with
+// binary/decimal suffixes ("128MiB", "4GiB", "512KiB", "1M", "4G", "500MB", "4GB").
+func parseByteSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty byte size")
+	}
+	upper := strings.ToUpper(s)
+	suffixes := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TIB", 1 << 40},
+		{"GIB", 1 << 30},
+		{"MIB", 1 << 20},
+		{"KIB", 1 << 10},
+		{"TB", 1_000_000_000_000},
+		{"GB", 1_000_000_000},
+		{"MB", 1_000_000},
+		{"KB", 1_000},
+		{"T", 1 << 40},
+		{"G", 1 << 30},
+		{"M", 1 << 20},
+		{"K", 1 << 10},
+		{"B", 1},
+	}
+	for _, entry := range suffixes {
+		if strings.HasSuffix(upper, entry.suffix) {
+			numPart := strings.TrimSpace(s[:len(s)-len(entry.suffix)])
+			n, err := strconv.ParseInt(numPart, 10, 64)
+			if err != nil || n <= 0 {
+				return 0, fmt.Errorf("invalid byte size %q", raw)
+			}
+			return n * entry.mult, nil
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid byte size %q (examples: 134217728, 128MiB, 4GiB)", raw)
+	}
+	return n, nil
+}
+
 func main() {
 	var (
 		nodes          = flag.Int("nodes", 4, "number of local Fireflies + BlobDHT nodes to launch")
 		partitions     = flag.Uint64("partitions", 2, "number of hash partitions")
 		grpcServers    = flag.Int("grpc-servers", 2, "dedicated data-plane gRPC servers per node (S)")
 		connsPerServer = flag.Int("conns-per-server", 2, "parallel TCP/HTTP2 connections per remote server (C)")
-		chunkSize      = flag.Uint("chunk-size", uint(blobdht.DefaultChunkSize), "chunk size in bytes (default 1 MiB)")
+		chunkSizeStr   = flag.String("chunk-size", "1MiB", "chunk size (e.g. 1MiB, 1048576)")
 		faultMode      = flag.String("fault-mode", "cft", "default fault tolerance mode: cft or bft")
 		byzProb        = flag.Float64("byz-prob", blobdht.DefaultByzantineProb, "assumed per-node Byzantine probability f")
 		maxFailProb    = flag.Float64("max-fail-prob", blobdht.DefaultMaxSampleFailProb, "max tolerated BFT sample-majority failure probability")
@@ -36,10 +80,37 @@ func main() {
 		chunkSync      = flag.String("chunk-sync", "never", "chunk store sync mode: never or always")
 		manifestSync   = flag.String("manifest-sync", "always", "manifest store sync mode: always or never")
 		controlSync    = flag.String("control-sync", "always", "Fireflies control store sync mode: always or never")
-		stagingMaxMem  = flag.Int64("staging-max-mem", blobdht.DefaultStagingMaxBytes, "staging cache RAM ceiling in bytes")
-		stagingMaxDisk = flag.Int64("staging-max-disk", blobdht.DefaultStagingMaxDiskBytes, "staging cache disk-spill ceiling in bytes when -data-dir is set")
+		stagingMemStr  = flag.String("staging-max-mem", "128MiB", "staging cache RAM ceiling per node (e.g. 128MiB, 4GiB, or bytes)")
+		stagingDiskStr = flag.String("staging-max-disk", "2GiB", "staging cache disk-spill ceiling per node when -data-dir is set (e.g. 2GiB, 8GiB)")
 	)
 	flag.Parse()
+
+	if flag.NArg() > 0 {
+		log.Fatalf("unexpected positional arguments %v (did you forget a leading '-' on a flag such as -data-dir or -staging-max-mem?)", flag.Args())
+	}
+
+	chunkSize, err := parseByteSize(*chunkSizeStr)
+	if err != nil {
+		log.Fatalf("invalid -chunk-size: %v", err)
+	}
+	stagingMaxMem, err := parseByteSize(*stagingMemStr)
+	if err != nil {
+		log.Fatalf("invalid -staging-max-mem: %v", err)
+	}
+	stagingMaxDisk, err := parseByteSize(*stagingDiskStr)
+	if err != nil {
+		log.Fatalf("invalid -staging-max-disk: %v", err)
+	}
+
+	stagingDiskExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "staging-max-disk" {
+			stagingDiskExplicit = true
+		}
+	})
+	if stagingDiskExplicit && *dataDir == "" {
+		log.Printf("WARNING: -staging-max-disk=%s ignored because -data-dir is empty (running in RAM-only mode)", *stagingDiskStr)
+	}
 
 	mode, err := blobdht.ParseFaultToleranceMode(*faultMode)
 	if err != nil {
@@ -55,6 +126,14 @@ func main() {
 	}
 	if _, err := digestmaps.ParseSyncMode(*controlSync, digestmaps.SyncAlways); err != nil {
 		log.Fatalf("invalid -control-sync: %v", err)
+	}
+
+	if *dataDir != "" {
+		log.Printf("Storage config: dataDir=%s stagingMaxMem=%dB stagingMaxDisk=%dB chunkSync=%s manifestSync=%s controlSync=%s",
+			*dataDir, stagingMaxMem, stagingMaxDisk, chunkSyncMode, manifestSyncMode, *controlSync)
+	} else {
+		log.Printf("Storage config: in-memory (disk spill disabled; pass -data-dir to enable persistence/spill) stagingMaxMem=%dB",
+			stagingMaxMem)
 	}
 
 	caDir, err := os.MkdirTemp("", "ifrit-blobdht-ca-*")
@@ -149,13 +228,13 @@ func main() {
 
 		blobOpts := []blobdht.Option{
 			blobdht.WithPartitions(*partitions),
-			blobdht.WithChunkSize(uint32(*chunkSize)),
+			blobdht.WithChunkSize(uint32(chunkSize)),
 			blobdht.WithFaultTolerance(mode),
 			blobdht.WithBFTPolicy(blobdht.BFTPolicy{
 				ByzantineProb:        *byzProb,
 				MaxSampleFailureProb: *maxFailProb,
 			}),
-			blobdht.WithStaging(*stagingMaxMem, blobdht.DefaultStagingTTL),
+			blobdht.WithStaging(stagingMaxMem, blobdht.DefaultStagingTTL),
 			blobdht.WithChunkSyncMode(chunkSyncMode),
 			blobdht.WithManifestSyncMode(manifestSyncMode),
 			blobdht.WithDataPlane(services.DataPlaneConfig{
@@ -166,7 +245,7 @@ func main() {
 		if nodeBlobDir != "" {
 			blobOpts = append(blobOpts,
 				blobdht.WithDataDir(nodeBlobDir),
-				blobdht.WithStagingSpill(filepath.Join(nodeBlobDir, *serviceID, "staging"), *stagingMaxDisk),
+				blobdht.WithStagingSpill(filepath.Join(nodeBlobDir, *serviceID, "staging"), stagingMaxDisk),
 			)
 		}
 

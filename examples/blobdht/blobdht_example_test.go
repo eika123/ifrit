@@ -137,3 +137,27 @@ func TestBlobDHTExample_UploadVerifyAndRangeStreamAcrossNodes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, payload[65500:200001], gotRange)
 }
+
+func TestParseByteSize(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"1048576", 1048576},
+		{"1MiB", 1 << 20},
+		{"128MiB", 128 << 20},
+		{"4GiB", 4 << 30},
+		{"4G", 4 << 30},
+		{"500MB", 500_000_000},
+		{"512KiB", 512 << 10},
+	}
+	for _, tc := range cases {
+		got, err := parseByteSize(tc.in)
+		require.NoError(t, err, "input %q", tc.in)
+		assert.Equal(t, tc.want, got, "input %q", tc.in)
+	}
+	for _, bad := range []string{"", "0", "-10", "4*1024", "abc"} {
+		_, err := parseByteSize(bad)
+		assert.Error(t, err, "expected error for %q", bad)
+	}
+}
