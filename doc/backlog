@@ -63,6 +63,12 @@
 	  - Decouple application state stores from the in-process Ifrit daemon so external applications (written in any language) can host their own `reconcile` stores and reconcilers over sockets.
 	  - Let Ifrit focus strictly on membership and messaging/streaming between cluster members, exposing a local IPC socket (e.g. Unix domain socket / local gRPC) for app registration, membership/neighbor discovery, and multiplexed P2P transport.
 
+	- Standalone Fireflies Cluster Lifecycle & Dynamic Service Registration:
+	  - Stop making individual examples (e.g. `examples/blobdht`, `examples/dht`) responsible for spinning up their own embedded CA and cluster bootstrapping.
+	  - Support launching a persistent Fireflies cluster + CA independently, and registering/mounting services on top of it:
+	    - Restarting the same persistent cluster later with a different or expanded set of services while preserving CA/node identities and control stores.
+	    - Dynamically launching and registering new services on top of an already-running cluster without restarting the underlying Fireflies nodes (note: gRPC-Go forbids `RegisterService` after `Serve`, so dynamic service mounting requires a generic/multiplexed transport handler or dedicated per-service `DataPlane` listeners).
+
 
 - Code overhaul
     - Detach visualizer component from rest of system
