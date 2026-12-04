@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	// DefaultStagingMaxDiskBytes caps disk-spilled staging chunks when StagingConfig.Dir is set.
+	// DefaultStagingMaxDiskBytes caps disk-spilled staging chunks when disk spill is enabled.
 	DefaultStagingMaxDiskBytes int64 = 2 * 1024 * 1024 * 1024 // 2 GiB
 )
 
@@ -28,22 +28,96 @@ var (
 	ErrWrongPartition = errors.New("blobdht: chunk does not belong to this node's partition")
 )
 
+type spillChunk struct {
+	digest digestmaps.Digest
+	data   []byte
+	size   int64
+}
+
+// stagingSpillBackend persists uncommitted overflow chunks outside RAM and frees
+// them on Take or expiry.
+type stagingSpillBackend interface {
+	WriteBatch(chunks []spillChunk) error
+	Read(digest digestmaps.Digest) ([]byte, bool, error)
+	DeleteBatch(digests []digestmaps.Digest) error
+	ZeroCopyPromote() bool
+	Close() error
+}
+
+// fileSpillBackend stores spilled chunks as content-addressed .stage files under dir.
+type fileSpillBackend struct {
+	dir string
+}
+
+func newFileSpillBackend(dir string) (*fileSpillBackend, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("blobdht: create staging spill dir %q: %w", dir, err)
+	}
+	if err := cleanupStaleStageFiles(dir); err != nil {
+		return nil, fmt.Errorf("blobdht: cleanup stale staging files in %q: %w", dir, err)
+	}
+	return &fileSpillBackend{dir: dir}, nil
+}
+
+func (b *fileSpillBackend) spillPath(digest digestmaps.Digest) string {
+	h := hex.EncodeToString(digest[:])
+	return filepath.Join(b.dir, h[:2], h+".stage")
+}
+
+func (b *fileSpillBackend) WriteBatch(chunks []spillChunk) error {
+	for _, c := range chunks {
+		if err := writeAtomicStageFile(b.spillPath(c.digest), c.data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *fileSpillBackend) Read(digest digestmaps.Digest) ([]byte, bool, error) {
+	data, err := os.ReadFile(b.spillPath(digest))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if digestmaps.SumDigest(data) != digest {
+		return nil, false, nil
+	}
+	return data, true, nil
+}
+
+func (b *fileSpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
+	var firstErr error
+	for _, d := range digests {
+		if err := os.Remove(b.spillPath(d)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (b *fileSpillBackend) ZeroCopyPromote() bool { return false }
+
+func (b *fileSpillBackend) Close() error { return nil }
+
 // StagingConfig configures the local uncommitted chunk staging buffer.
-// When Dir is empty, staging is strictly RAM-only capped at MaxMemBytes.
-// When Dir is non-empty, chunks live in RAM up to MaxMemBytes and oldest entries
-// (or chunks larger than MaxMemBytes) spill to <Dir>/<hex[:2]>/<hex>.stage up to MaxDiskBytes.
+// When SpillBackend and Dir are empty, staging is strictly RAM-only capped at MaxMemBytes.
+// When SpillBackend or Dir is set, chunks live in RAM up to MaxMemBytes and oldest entries
+// (or chunks larger than MaxMemBytes) spill to disk up to MaxDiskBytes.
 type StagingConfig struct {
 	MaxMemBytes  int64
 	MaxDiskBytes int64
 	Dir          string
 	TTL          time.Duration
+	SpillBackend stagingSpillBackend
 }
 
 type stagedEntry struct {
-	data      []byte // non-nil when resident in RAM; nil when spilled to disk
+	data      []byte // non-nil when resident in RAM (including while spilling == true); nil once onDisk
 	size      int64
 	onDisk    bool
-	diskPath  string
+	spilling  bool
 	expiresAt time.Time
 	seq       uint64
 }
@@ -54,11 +128,16 @@ type stagedEntry struct {
 type stagingCache struct {
 	mu           sync.RWMutex
 	entries      map[digestmaps.Digest]stagedEntry
+	activeSpill  map[digestmaps.Digest]chan struct{}
 	usedMemBytes int64
 	usedDisk     int64
+	reservedDisk int64
 	maxMemBytes  int64
 	maxDiskBytes int64
 	spillDir     string
+	spill        stagingSpillBackend
+	spillWG      sync.WaitGroup
+	closed       bool
 	ttl          time.Duration
 	nextSeq      uint64
 	nowFn        func() time.Time
@@ -70,7 +149,7 @@ func newStagingCache(maxSizeBytes int64, ttl time.Duration) *stagingCache {
 		TTL:         ttl,
 	})
 	if err != nil {
-		// RAM-only mode (Dir == "") performs no filesystem I/O and cannot fail.
+		// RAM-only mode (no spill backend) performs no filesystem I/O and cannot fail.
 		panic(fmt.Sprintf("blobdht: unexpected error creating RAM-only staging cache: %v", err))
 	}
 	return sc
@@ -90,20 +169,22 @@ func newStagingCacheWithConfig(cfg StagingConfig) (*stagingCache, error) {
 		ttl = DefaultStagingTTL
 	}
 
-	if cfg.Dir != "" {
-		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
-			return nil, fmt.Errorf("blobdht: create staging spill dir %q: %w", cfg.Dir, err)
+	spill := cfg.SpillBackend
+	if spill == nil && cfg.Dir != "" {
+		fsSpill, err := newFileSpillBackend(cfg.Dir)
+		if err != nil {
+			return nil, err
 		}
-		if err := cleanupStaleStageFiles(cfg.Dir); err != nil {
-			return nil, fmt.Errorf("blobdht: cleanup stale staging files in %q: %w", cfg.Dir, err)
-		}
+		spill = fsSpill
 	}
 
 	return &stagingCache{
 		entries:      make(map[digestmaps.Digest]stagedEntry),
+		activeSpill:  make(map[digestmaps.Digest]chan struct{}),
 		maxMemBytes:  maxMem,
 		maxDiskBytes: maxDisk,
 		spillDir:     cfg.Dir,
+		spill:        spill,
 		ttl:          ttl,
 		nowFn:        time.Now,
 	}, nil
@@ -178,31 +259,79 @@ func removeStageFileBestEffort(path string) {
 	}
 }
 
+type putPlan struct {
+	done         bool
+	err          error
+	waitCh       <-chan struct{}
+	expiredDisk  []digestmaps.Digest
+	direct       bool
+	toSpill      []spillChunk
+	spillBytes   int64
+	batchCh      chan struct{}
+	spillBackend stagingSpillBackend
+}
+
 // Put validates digestmaps.SumDigest(data) == digest and stores an isolated copy of data
 // in staging with a TTL (so caller mutations to data cannot corrupt the cached chunk).
 // If digest is already staged, its TTL is refreshed without consuming extra quota.
-// When spillDir is configured and RAM exceeds maxMemBytes, oldest RAM entries (or an
-// oversized incoming chunk) spill to disk up to maxDiskBytes.
+// When a spill backend is configured and RAM exceeds maxMemBytes, oldest RAM entries (or an
+// oversized incoming chunk) spill to disk outside sc.mu.Lock() up to maxDiskBytes.
 func (sc *stagingCache) Put(digest digestmaps.Digest, data []byte) error {
 	if digestmaps.SumDigest(data) != digest {
 		return ErrDigestMismatch
 	}
+	dataSize := int64(len(data))
 
+	for {
+		plan := sc.planPut(digest, data, dataSize)
+		if plan.done {
+			return plan.err
+		}
+		if plan.waitCh != nil {
+			<-plan.waitCh
+			continue
+		}
+		if len(plan.expiredDisk) > 0 {
+			sc.deleteSpilled(plan.expiredDisk)
+			continue
+		}
+		if plan.direct {
+			return sc.finishDirectSpill(digest, data, dataSize, plan.batchCh, plan.spillBackend)
+		}
+		inserted, err := sc.finishEvictSpill(digest, data, dataSize, plan.toSpill, plan.spillBytes, plan.batchCh, plan.spillBackend)
+		if err != nil {
+			return err
+		}
+		if inserted {
+			return nil
+		}
+	}
+}
+
+func (sc *stagingCache) planPut(digest digestmaps.Digest, data []byte, dataSize int64) putPlan {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
+	if sc.closed {
+		return putPlan{done: true, err: errors.New("blobdht: staging cache closed")}
+	}
+	if waitCh, busy := sc.activeSpill[digest]; busy {
+		return putPlan{waitCh: waitCh}
+	}
+
 	now := sc.nowFn()
-	sc.sweepExpiredLocked(now)
+	if _, expiredDisk := sc.sweepExpiredLocked(now); len(expiredDisk) > 0 {
+		return putPlan{expiredDisk: expiredDisk}
+	}
 
 	if existing, ok := sc.entries[digest]; ok {
 		sc.nextSeq++
 		existing.expiresAt = now.Add(sc.ttl)
 		existing.seq = sc.nextSeq
 		sc.entries[digest] = existing
-		return nil
+		return putPlan{done: true}
 	}
 
-	dataSize := int64(len(data))
 	// Fast path: fits directly in RAM tier.
 	if sc.usedMemBytes+dataSize <= sc.maxMemBytes {
 		sc.nextSeq++
@@ -213,46 +342,66 @@ func (sc *stagingCache) Put(digest digestmaps.Digest, data []byte) error {
 			seq:       sc.nextSeq,
 		}
 		sc.usedMemBytes += dataSize
-		return nil
+		return putPlan{done: true}
 	}
 
-	// RAM-only mode: reject once RAM ceiling is hit.
-	if sc.spillDir == "" {
-		return ErrStagingFull
+	if sc.spill == nil {
+		return putPlan{done: true, err: ErrStagingFull}
 	}
 
-	// Oversized chunk relative to RAM ceiling: spill incoming chunk directly to disk if disk quota permits.
-	if dataSize > sc.maxMemBytes {
-		if sc.usedDisk+dataSize > sc.maxDiskBytes {
-			return ErrStagingFull
+	// Oversized chunks or un-evictable RAM trigger direct disk spill.
+	var toSpill []spillChunk
+	var spillBytes int64
+	if dataSize <= sc.maxMemBytes {
+		toSpill, spillBytes = sc.selectSpillCandidatesLocked(dataSize)
+	}
+	if toSpill == nil {
+		batchCh, spillBackend, err := sc.beginDirectSpillLocked(digest, dataSize)
+		if err != nil {
+			return putPlan{done: true, err: err}
 		}
-		dest := sc.spillPath(digest)
-		if err := writeAtomicStageFile(dest, data); err != nil {
-			return err
+		return putPlan{
+			direct:       true,
+			spillBytes:   dataSize,
+			batchCh:      batchCh,
+			spillBackend: spillBackend,
 		}
-		sc.nextSeq++
-		sc.entries[digest] = stagedEntry{
-			size:      dataSize,
-			onDisk:    true,
-			diskPath:  dest,
-			expiresAt: now.Add(sc.ttl),
-			seq:       sc.nextSeq,
-		}
-		sc.usedDisk += dataSize
-		return nil
 	}
 
-	// Compute how many bytes we need to spill from RAM to make room for dataSize in RAM.
+	// Mark chosen RAM entries as spilling (data remains readable in RAM) and reserve disk quota.
+	digests := make([]digestmaps.Digest, len(toSpill))
+	for i, c := range toSpill {
+		e := sc.entries[c.digest]
+		e.spilling = true
+		sc.entries[c.digest] = e
+		digests[i] = c.digest
+	}
+	sc.reservedDisk += spillBytes
+	batchCh := sc.reserveActiveSpillLocked(digests...)
+	return putPlan{
+		toSpill:      toSpill,
+		spillBytes:   spillBytes,
+		batchCh:      batchCh,
+		spillBackend: sc.spill,
+	}
+}
+
+// selectSpillCandidatesLocked selects oldest spillable RAM entries freeing enough room
+// for dataSize within maxDiskBytes, or returns (nil, 0) if RAM eviction cannot satisfy it.
+func (sc *stagingCache) selectSpillCandidatesLocked(dataSize int64) ([]spillChunk, int64) {
 	neededMem := (sc.usedMemBytes + dataSize) - sc.maxMemBytes
 	type ramCandidate struct {
 		digest digestmaps.Digest
 		seq    uint64
 		size   int64
+		data   []byte
 	}
 	var candidates []ramCandidate
 	for d, e := range sc.entries {
-		if !e.onDisk {
-			candidates = append(candidates, ramCandidate{digest: d, seq: e.seq, size: e.size})
+		if !e.onDisk && !e.spilling {
+			if _, busy := sc.activeSpill[d]; !busy {
+				candidates = append(candidates, ramCandidate{digest: d, seq: e.seq, size: e.size, data: e.data})
+			}
 		}
 	}
 	slices.SortFunc(candidates, func(a, b ramCandidate) int {
@@ -265,177 +414,402 @@ func (sc *stagingCache) Put(digest digestmaps.Digest, data []byte) error {
 		return 0
 	})
 
-	// Check whether spilling the oldest RAM entries will fit within maxDiskBytes BEFORE mutating disk.
-	var toSpill []ramCandidate
+	var toSpill []spillChunk
 	var spillBytes int64
 	for _, c := range candidates {
 		if spillBytes >= neededMem {
 			break
 		}
-		toSpill = append(toSpill, c)
+		toSpill = append(toSpill, spillChunk{digest: c.digest, data: c.data, size: c.size})
 		spillBytes += c.size
 	}
-	if spillBytes < neededMem || sc.usedDisk+spillBytes > sc.maxDiskBytes {
-		// Fallback: try spilling just the incoming chunk directly to disk if it fits on disk.
-		if sc.usedDisk+dataSize <= sc.maxDiskBytes {
-			dest := sc.spillPath(digest)
-			if err := writeAtomicStageFile(dest, data); err != nil {
-				return err
-			}
-			sc.nextSeq++
-			sc.entries[digest] = stagedEntry{
-				size:      dataSize,
-				onDisk:    true,
-				diskPath:  dest,
-				expiresAt: now.Add(sc.ttl),
-				seq:       sc.nextSeq,
-			}
-			sc.usedDisk += dataSize
-			return nil
-		}
-		return ErrStagingFull
+	if spillBytes < neededMem || sc.usedDisk+sc.reservedDisk+spillBytes > sc.maxDiskBytes {
+		return nil, 0
+	}
+	return toSpill, spillBytes
+}
+
+func (sc *stagingCache) finishEvictSpill(
+	digest digestmaps.Digest,
+	data []byte,
+	dataSize int64,
+	toSpill []spillChunk,
+	spillBytes int64,
+	batchCh chan struct{},
+	spillBackend stagingSpillBackend,
+) (bool, error) {
+	writeErr := spillBackend.WriteBatch(toSpill)
+	cleanupDigests, inserted, closedErr := sc.commitEvictSpill(digest, data, dataSize, toSpill, spillBytes, writeErr)
+
+	// Clean up any entries popped by Take/SweepExpired/Close while spilling;
+	// activeSpill remains held for cleanupDigests until DeleteBatch finishes.
+	if len(cleanupDigests) > 0 {
+		_ = spillBackend.DeleteBatch(cleanupDigests)
+		sc.clearActiveSpill(cleanupDigests...)
 	}
 
-	// Spill chosen oldest RAM entries to disk.
+	close(batchCh)
+	sc.spillWG.Done()
+
+	if writeErr != nil {
+		return false, writeErr
+	}
+	if closedErr != nil {
+		return false, closedErr
+	}
+	return inserted, nil
+}
+
+func (sc *stagingCache) commitEvictSpill(
+	digest digestmaps.Digest,
+	data []byte,
+	dataSize int64,
+	toSpill []spillChunk,
+	spillBytes int64,
+	writeErr error,
+) ([]digestmaps.Digest, bool, error) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	sc.reservedDisk -= spillBytes
+
+	var cleanupDigests []digestmaps.Digest
 	for _, c := range toSpill {
-		e := sc.entries[c.digest]
-		dest := sc.spillPath(c.digest)
-		if err := writeAtomicStageFile(dest, e.data); err != nil {
-			return err
+		cur, stillExists := sc.entries[c.digest]
+		if writeErr == nil && !sc.closed && stillExists && cur.spilling {
+			cur.data = nil
+			cur.onDisk = true
+			cur.spilling = false
+			sc.entries[c.digest] = cur
+			sc.usedMemBytes -= cur.size
+			sc.usedDisk += cur.size
+			delete(sc.activeSpill, c.digest)
+			continue
 		}
-		e.data = nil
-		e.onDisk = true
-		e.diskPath = dest
-		sc.entries[c.digest] = e
-		sc.usedMemBytes -= e.size
-		sc.usedDisk += e.size
+		if writeErr != nil && stillExists && cur.spilling {
+			cur.spilling = false
+			sc.entries[c.digest] = cur
+		}
+		if writeErr == nil {
+			cleanupDigests = append(cleanupDigests, c.digest)
+		} else {
+			delete(sc.activeSpill, c.digest)
+		}
 	}
 
+	if writeErr != nil {
+		return nil, false, nil
+	}
+	if sc.closed {
+		return cleanupDigests, false, errors.New("blobdht: staging cache closed")
+	}
+	if sc.usedMemBytes+dataSize <= sc.maxMemBytes {
+		sc.nextSeq++
+		sc.entries[digest] = stagedEntry{
+			data:      slices.Clone(data),
+			size:      dataSize,
+			expiresAt: sc.nowFn().Add(sc.ttl),
+			seq:       sc.nextSeq,
+		}
+		sc.usedMemBytes += dataSize
+		return cleanupDigests, true, nil
+	}
+	return cleanupDigests, false, nil
+}
+
+// reserveActiveSpillLocked registers digests in activeSpill and increments spillWG under sc.mu.Lock().
+func (sc *stagingCache) reserveActiveSpillLocked(digests ...digestmaps.Digest) chan struct{} {
+	ch := make(chan struct{})
+	for _, d := range digests {
+		sc.activeSpill[d] = ch
+	}
+	sc.spillWG.Add(1)
+	return ch
+}
+
+func (sc *stagingCache) clearActiveSpill(digests ...digestmaps.Digest) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	for _, d := range digests {
+		delete(sc.activeSpill, d)
+	}
+}
+
+// finishActiveSpill clears digests from activeSpill, closes ch, and decrements spillWG.
+func (sc *stagingCache) finishActiveSpill(ch chan struct{}, digests ...digestmaps.Digest) {
+	sc.clearActiveSpill(digests...)
+	close(ch)
+	sc.spillWG.Done()
+}
+
+// beginDirectSpillLocked checks disk quota and reserves an activeSpill slot under sc.mu.Lock().
+func (sc *stagingCache) beginDirectSpillLocked(digest digestmaps.Digest, dataSize int64) (chan struct{}, stagingSpillBackend, error) {
+	if sc.usedDisk+sc.reservedDisk+dataSize > sc.maxDiskBytes {
+		return nil, nil, ErrStagingFull
+	}
+	batchCh := sc.reserveActiveSpillLocked(digest)
+	sc.reservedDisk += dataSize
+	return batchCh, sc.spill, nil
+}
+
+// finishDirectSpill writes a reserved incoming chunk to spillBackend outside sc.mu.Lock()
+// and commits its metadata entry (or cleans up if closed).
+func (sc *stagingCache) finishDirectSpill(
+	digest digestmaps.Digest,
+	data []byte,
+	dataSize int64,
+	batchCh chan struct{},
+	spillBackend stagingSpillBackend,
+) error {
+	writeErr := spillBackend.WriteBatch([]spillChunk{{digest: digest, data: data, size: dataSize}})
+	closedNow := sc.commitDirectSpill(digest, dataSize, writeErr)
+
+	if writeErr == nil && closedNow {
+		_ = spillBackend.DeleteBatch([]digestmaps.Digest{digest})
+		sc.finishActiveSpill(batchCh, digest)
+		return errors.New("blobdht: staging cache closed")
+	}
+	if writeErr != nil {
+		sc.finishActiveSpill(batchCh, digest)
+		return writeErr
+	}
+	close(batchCh)
+	sc.spillWG.Done()
+	return nil
+}
+
+func (sc *stagingCache) commitDirectSpill(digest digestmaps.Digest, dataSize int64, writeErr error) bool {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	sc.reservedDisk -= dataSize
+	if writeErr != nil || sc.closed {
+		return sc.closed
+	}
 	sc.nextSeq++
 	sc.entries[digest] = stagedEntry{
-		data:      slices.Clone(data),
 		size:      dataSize,
-		expiresAt: now.Add(sc.ttl),
+		onDisk:    true,
+		expiresAt: sc.nowFn().Add(sc.ttl),
 		seq:       sc.nextSeq,
 	}
-	sc.usedMemBytes += dataSize
-	return nil
+	sc.usedDisk += dataSize
+	delete(sc.activeSpill, digest)
+	return false
+}
+
+// deleteSpilled deletes already-unlinked expired on-disk entries from sc.spill outside sc.mu.Lock().
+func (sc *stagingCache) deleteSpilled(digests []digestmaps.Digest) {
+	if len(digests) == 0 {
+		return
+	}
+	ch, active, spillBackend := sc.reserveSpillDelete(digests)
+	if ch == nil {
+		return
+	}
+	_ = spillBackend.DeleteBatch(active)
+	sc.finishActiveSpill(ch, active...)
+}
+
+func (sc *stagingCache) reserveSpillDelete(digests []digestmaps.Digest) (chan struct{}, []digestmaps.Digest, stagingSpillBackend) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	if sc.closed || sc.spill == nil {
+		return nil, nil, nil
+	}
+	active := make([]digestmaps.Digest, 0, len(digests))
+	for _, d := range digests {
+		if _, busy := sc.activeSpill[d]; !busy {
+			active = append(active, d)
+		}
+	}
+	if len(active) == 0 {
+		return nil, nil, nil
+	}
+	return sc.reserveActiveSpillLocked(active...), active, sc.spill
 }
 
 // Get returns an isolated copy of a non-expired staged chunk, if present,
 // so caller mutations to the returned slice cannot alter cached bytes.
 func (sc *stagingCache) Get(digest digestmaps.Digest) ([]byte, bool) {
-	sc.mu.RLock()
-	entry, ok := sc.entries[digest]
-	now := sc.nowFn()
-	if !ok || now.After(entry.expiresAt) {
-		sc.mu.RUnlock()
+	ramData, spillBackend, ok := sc.lookupForGet(digest)
+	if !ok {
 		return nil, false
 	}
-	if !entry.onDisk {
-		out := slices.Clone(entry.data)
-		sc.mu.RUnlock()
-		return out, true
+	if spillBackend == nil {
+		return ramData, true
 	}
-	path := entry.diskPath
-	sc.mu.RUnlock()
+	defer sc.spillWG.Done()
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	if digestmaps.SumDigest(data) != digest {
+	data, found, err := spillBackend.Read(digest)
+	if err != nil || !found || digestmaps.SumDigest(data) != digest {
 		return nil, false
 	}
 	return data, true
+}
+
+func (sc *stagingCache) lookupForGet(digest digestmaps.Digest) ([]byte, stagingSpillBackend, bool) {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+
+	entry, ok := sc.entries[digest]
+	if !ok || sc.nowFn().After(entry.expiresAt) {
+		return nil, nil, false
+	}
+	if !entry.onDisk {
+		return slices.Clone(entry.data), nil, true
+	}
+	if sc.closed || sc.spill == nil {
+		return nil, nil, false
+	}
+	sc.spillWG.Add(1)
+	return nil, sc.spill, true
 }
 
 // Has reports whether digest is currently staged and unexpired.
 func (sc *stagingCache) Has(digest digestmaps.Digest) bool {
 	sc.mu.RLock()
+	defer sc.mu.RUnlock()
 	entry, ok := sc.entries[digest]
-	now := sc.nowFn()
-	sc.mu.RUnlock()
-	return ok && !now.After(entry.expiresAt)
+	return ok && !sc.nowFn().After(entry.expiresAt)
 }
 
 // Take atomically pops and returns a non-expired staged chunk for promotion into the
-// committed ratelessIBLT store, freeing its staging byte quota (and deleting any spill file).
+// committed ratelessIBLT store, freeing its staging byte quota (and deleting any spilled copy).
 func (sc *stagingCache) Take(digest digestmaps.Digest) ([]byte, bool) {
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-
-	entry, ok := sc.entries[digest]
-	if !ok {
-		return nil, false
-	}
-	delete(sc.entries, digest)
-
-	expired := sc.nowFn().After(entry.expiresAt)
-	if !entry.onDisk {
-		sc.usedMemBytes -= entry.size
+	ramData, onDisk, expired, spillBackend, ch := sc.popForTake(digest)
+	if !onDisk {
 		if expired {
 			return nil, false
 		}
-		return entry.data, true
+		return ramData, true
 	}
-
-	sc.usedDisk -= entry.size
-	defer removeStageFileBestEffort(entry.diskPath)
-	if expired {
+	if spillBackend == nil {
 		return nil, false
 	}
+	defer sc.finishActiveSpill(ch, digest)
 
-	data, err := os.ReadFile(entry.diskPath)
-	if err != nil {
-		return nil, false
+	var (
+		data  []byte
+		found bool
+	)
+	if !expired {
+		var readErr error
+		data, found, readErr = spillBackend.Read(digest)
+		if readErr != nil || !found || digestmaps.SumDigest(data) != digest {
+			found = false
+			data = nil
+		}
 	}
-	if digestmaps.SumDigest(data) != digest {
+	_ = spillBackend.DeleteBatch([]digestmaps.Digest{digest})
+
+	if expired || !found {
 		return nil, false
 	}
 	return data, true
 }
 
-// SweepExpired evicts all expired entries (deleting any spilled .stage files) and returns the count evicted.
-func (sc *stagingCache) SweepExpired() int {
+func (sc *stagingCache) popForTake(digest digestmaps.Digest) (ramData []byte, onDisk bool, expired bool, spillBackend stagingSpillBackend, ch chan struct{}) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+
+	entry, ok := sc.entries[digest]
+	if !ok {
+		return nil, false, true, nil, nil
+	}
+	delete(sc.entries, digest)
+	expired = sc.nowFn().After(entry.expiresAt)
+
+	// Resident in RAM (including while spilling == true): return immediately with zero disk I/O;
+	// any in-flight spill sees !stillExists when it finishes and cleans up its orphan spill copy.
+	if !entry.onDisk {
+		sc.usedMemBytes -= entry.size
+		return entry.data, false, expired, nil, nil
+	}
+
+	sc.usedDisk -= entry.size
+	if sc.closed || sc.spill == nil {
+		return nil, true, true, nil, nil
+	}
+	return nil, true, expired, sc.spill, sc.reserveActiveSpillLocked(digest)
+}
+
+// SweepExpired evicts all expired entries (deleting any spilled copies outside sc.mu.Lock())
+// and returns the count evicted.
+func (sc *stagingCache) SweepExpired() int {
+	evicted, expiredOnDisk := sc.popAllExpired()
+	sc.deleteSpilled(expiredOnDisk)
+	return evicted
+}
+
+func (sc *stagingCache) popAllExpired() (int, []digestmaps.Digest) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.closed {
+		return 0, nil
+	}
 	return sc.sweepExpiredLocked(sc.nowFn())
 }
 
-func (sc *stagingCache) sweepExpiredLocked(now time.Time) int {
+// sweepExpiredLocked evicts expired entries under sc.mu.Lock() and returns the count
+// evicted along with any on-disk digests that the caller should unlink via deleteExpiredUnlocked.
+func (sc *stagingCache) sweepExpiredLocked(now time.Time) (int, []digestmaps.Digest) {
 	evicted := 0
+	var expiredOnDisk []digestmaps.Digest
 	for k, e := range sc.entries {
 		if now.After(e.expiresAt) {
 			delete(sc.entries, k)
 			if e.onDisk {
 				sc.usedDisk -= e.size
-				removeStageFileBestEffort(e.diskPath)
+				expiredOnDisk = append(expiredOnDisk, k)
 			} else {
 				sc.usedMemBytes -= e.size
 			}
 			evicted++
 		}
 	}
-	return evicted
+	return evicted, expiredOnDisk
 }
 
-// Close removes all staged entries and deletes any spilled .stage files from disk.
+// Close waits for in-flight spill operations to finish, removes all staged entries,
+// deletes any spilled copies from disk, and closes the spill backend.
 func (sc *stagingCache) Close() error {
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
+	if sc.closed {
+		sc.mu.Unlock()
+		return nil
+	}
+	sc.closed = true
+	sc.mu.Unlock()
 
-	var firstErr error
+	sc.spillWG.Wait()
+
+	sc.mu.Lock()
+	var onDisk []digestmaps.Digest
 	for k, e := range sc.entries {
-		if e.onDisk && e.diskPath != "" {
-			if err := os.Remove(e.diskPath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-				firstErr = err
-			}
+		if e.onDisk {
+			onDisk = append(onDisk, k)
 		}
 		delete(sc.entries, k)
 	}
 	sc.usedMemBytes = 0
 	sc.usedDisk = 0
+	sc.reservedDisk = 0
+	spill := sc.spill
+	sc.mu.Unlock()
+
+	var firstErr error
+	if spill != nil {
+		if len(onDisk) > 0 {
+			if err := spill.DeleteBatch(onDisk); err != nil {
+				firstErr = err
+			}
+		}
+		if err := spill.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	return firstErr
 }
 

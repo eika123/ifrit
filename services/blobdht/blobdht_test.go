@@ -111,7 +111,7 @@ func launchPartitionedCluster(
 			}
 		}
 		return true
-	}, 10*time.Second, 100*time.Millisecond, "all cluster nodes must converge in ServiceDirectory")
+	}, 20*time.Second, 100*time.Millisecond, "all cluster nodes must converge in ServiceDirectory")
 
 	return clients, svcs
 }

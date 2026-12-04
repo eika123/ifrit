@@ -2,6 +2,7 @@ package blobdht
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -174,4 +175,156 @@ func TestStagingCache_DiskSpill_Take_Expiry_AndStaleCleanup(t *testing.T) {
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
 
 	require.NoError(t, sc.Close())
+}
+
+type blockingMockSpillBackend struct {
+	writeStarted chan struct{}
+	releaseWrite chan struct{}
+	writeOnce    sync.Once
+
+	mu      sync.Mutex
+	stored  map[digestmaps.Digest][]byte
+	deleted []digestmaps.Digest
+}
+
+func newBlockingMockSpillBackend() *blockingMockSpillBackend {
+	return &blockingMockSpillBackend{
+		writeStarted: make(chan struct{}),
+		releaseWrite: make(chan struct{}),
+		stored:       make(map[digestmaps.Digest][]byte),
+	}
+}
+
+func (b *blockingMockSpillBackend) WriteBatch(chunks []spillChunk) error {
+	b.writeOnce.Do(func() {
+		close(b.writeStarted)
+		<-b.releaseWrite
+	})
+	b.mu.Lock()
+	for _, c := range chunks {
+		b.stored[c.digest] = append([]byte(nil), c.data...)
+	}
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *blockingMockSpillBackend) Read(digest digestmaps.Digest) ([]byte, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.stored[digest]
+	if !ok {
+		return nil, false, nil
+	}
+	return append([]byte(nil), v...), true, nil
+}
+
+func (b *blockingMockSpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, d := range digests {
+		delete(b.stored, d)
+		b.deleted = append(b.deleted, d)
+	}
+	return nil
+}
+
+func (b *blockingMockSpillBackend) ZeroCopyPromote() bool { return false }
+
+func (b *blockingMockSpillBackend) Close() error { return nil }
+
+func TestStagingCache_ConcurrentPutGetTake_LockFreeSpill(t *testing.T) {
+	backend := newBlockingMockSpillBackend()
+	sc, err := newStagingCacheWithConfig(StagingConfig{
+		MaxMemBytes:  100,
+		MaxDiskBytes: 1000,
+		TTL:          30 * time.Second,
+		SpillBackend: backend,
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, sc.Close()) }()
+
+	c1 := bytes.Repeat([]byte("A"), 60)
+	c2 := bytes.Repeat([]byte("B"), 60)
+	cSmall := bytes.Repeat([]byte("S"), 30)
+	d1 := digestmaps.SumDigest(c1)
+	d2 := digestmaps.SumDigest(c2)
+	dSmall := digestmaps.SumDigest(cSmall)
+
+	// Stage c1 in RAM (60/100 B).
+	require.NoError(t, sc.Put(d1, c1))
+
+	// Put c2 in background: must spill c1 via backend.WriteBatch and block on releaseWrite.
+	putDone := make(chan error, 1)
+	go func() {
+		putDone <- sc.Put(d2, c2)
+	}()
+
+	<-backend.writeStarted
+
+	// While WriteBatch is blocked outside sc.mu.Lock(), Get(d1), Has(d1), and Put(dSmall)
+	// must complete immediately without stalling behind disk I/O!
+	assert.True(t, sc.Has(d1))
+	got1, ok := sc.Get(d1)
+	require.True(t, ok)
+	assert.Equal(t, c1, got1)
+
+	require.NoError(t, sc.Put(dSmall, cSmall))
+
+	// Pop cSmall concurrently while c1 spill is still in flight.
+	takenSmall, ok := sc.Take(dSmall)
+	require.True(t, ok)
+	assert.Equal(t, cSmall, takenSmall)
+
+	// Pop c1 WHILE it is mid-spill: Take must return c1 immediately from RAM,
+	// and releasing WriteBatch must clean up the orphaned c1 spill copy!
+	taken1, ok := sc.Take(d1)
+	require.True(t, ok)
+	assert.Equal(t, c1, taken1)
+
+	close(backend.releaseWrite)
+	require.NoError(t, <-putDone)
+
+	// c2 should now reside in RAM; orphaned spilled c1 must have been deleted from backend.
+	got2, ok := sc.Get(d2)
+	require.True(t, ok)
+	assert.Equal(t, c2, got2)
+
+	backend.mu.Lock()
+	_, d1LeftOnDisk := backend.stored[d1]
+	deletedCopy := append([]digestmaps.Digest(nil), backend.deleted...)
+	backend.mu.Unlock()
+	assert.False(t, d1LeftOnDisk, "spilled copy of Taken entry must be cleaned up")
+	assert.Contains(t, deletedCopy, d1)
+
+	// Stress concurrent Put/Get/Take/Sweep under -race with a real file spill backend.
+	scRace, err := newStagingCacheWithConfig(StagingConfig{
+		MaxMemBytes:  128,
+		MaxDiskBytes: 8192,
+		Dir:          t.TempDir(),
+		TTL:          time.Minute,
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, scRace.Close()) }()
+
+	var wg sync.WaitGroup
+	for w := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range 20 {
+				payload := bytes.Repeat([]byte(fmt.Sprintf("%d-%d:", worker, i)), 12)
+				d := digestmaps.SumDigest(payload)
+				assert.NoError(t, scRace.Put(d, payload))
+				scRace.Has(d)
+				_, _ = scRace.Get(d)
+				if i%3 == 0 {
+					got, took := scRace.Take(d)
+					if took {
+						assert.Equal(t, payload, got)
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
 }

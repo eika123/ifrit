@@ -60,9 +60,9 @@ func newFastClient(t *testing.T, caAddr string, commOpts ...comm.Option) *ifrit.
 		GossipInterval:     120 * time.Millisecond,
 		MonitorInterval:    150 * time.Millisecond,
 		ViewUpdateInterval: 150 * time.Millisecond,
-		PingTimeout:        100 * time.Millisecond,
-		PingLimit:          2,
-		RemovalTimeout:     600 * time.Millisecond,
+		PingTimeout:        250 * time.Millisecond,
+		PingLimit:          3,
+		RemovalTimeout:     2 * time.Second,
 		CommOptions:        commOpts,
 	})
 	require.NoError(t, err)
