@@ -7,6 +7,18 @@ import (
 	"sync"
 )
 
+const (
+	// kvDigestsPrefix stores encoded item payloads keyed by their 8-byte DigestSymbol:
+	// <namespace>/digests/<8B DigestSymbol> -> encoded item payload.
+	kvDigestsPrefix = "digests/"
+	// kvKeysPrefix stores the committed secondary index mapping each unique key K to its DigestSymbol:
+	// <namespace>/keys/<encoded K> -> <8B DigestSymbol>.
+	kvKeysPrefix = "keys/"
+	// kvStagingPrefix stores uncommitted staging lease markers for zero-copy KV staging:
+	// <namespace>/staging/<encoded K> -> <8B DigestSymbol>.
+	kvStagingPrefix = "staging/"
+)
+
 // KVStoreConfig configures a KV-backed MutableReverseIndexStore.
 type KVStoreConfig[T any] struct {
 	// Engine is the backing KVEngine strategy (required).
@@ -57,7 +69,7 @@ func NewKVStore[T any](cfg KVStoreConfig[T]) (*KVStore[T], error) {
 		return nil, ErrNilCodec
 	}
 
-	prefix := makeNamespacePrefix(cfg.Namespace, "d/")
+	prefix := makeNamespacePrefix(cfg.Namespace, kvDigestsPrefix)
 	s := &KVStore[T]{
 		engine:      cfg.Engine,
 		dataPrefix:  prefix,

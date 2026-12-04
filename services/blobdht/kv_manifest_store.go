@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	manifestMetaPrefix    = "m/"
-	manifestBucketPrefix  = "b/"
-	manifestPayloadPrefix = "p/"
+	manifestMetaPrefix    = "meta/"
+	manifestBucketPrefix  = "buckets/"
+	manifestPayloadPrefix = "payloads/"
 
 	manifestMetaFormatVersion uint8 = 1
 	// manifestMetaFixedSize:
@@ -24,7 +24,7 @@ const (
 	manifestMetaFixedSize = 1 + 1 + 1 + 1 + 32 + 8 + 8 + 8 + 4 + 4 + 8 + 2 // 78 bytes
 )
 
-// manifestMeta is the compact inline LSM record stored at m/<bucket>\x00<key>.
+// manifestMeta is the compact inline LSM record stored at meta/<bucket>\x00<key>.
 // At ~100 bytes it stays inline in Pebble SSTables (below the 4 KiB value-separation
 // threshold), allowing GetDigest and ListPrefix to execute without touching .blob files.
 // IndirectionLevel is 0 for Layer-1 direct manifests and reserved for future Layer-2
@@ -117,9 +117,9 @@ type KVManifestStoreConfig struct {
 
 // KVManifestStore implements ManifestStore over any digestmaps.KVEngine (such as
 // Pebble v2). Keys are partitioned into three prefixes:
-//   - m/<bucket>\x00<key> -> compact inline manifestMeta (~100B, stays in LSM)
-//   - b/<bucket>          -> empty marker for O(buckets) ListBuckets
-//   - p/<8B DigestSymbol> -> canonical marshaled Manifest protobuf (separated into .blob when large)
+//   - meta/<bucket>\x00<key>     -> compact inline manifestMeta (~100B, stays in LSM)
+//   - buckets/<bucket>           -> empty marker for O(buckets) ListBuckets
+//   - payloads/<8B DigestSymbol> -> canonical marshaled Manifest protobuf (separated into .blob when large)
 type KVManifestStore struct {
 	mu          sync.RWMutex
 	engine      digestmaps.KVEngine

@@ -31,8 +31,8 @@ type UniqueKeyedKVStoreConfig[K comparable, T any] struct {
 // UniqueKeyedKVStore implements MutableReverseIndexStore[T, DigestSymbol] paired with
 // an atomic secondary index mapping each unique key K to its DigestSymbol.
 //
-// Both the primary record (<ns>/d/<8B DigestSymbol> -> encoded T) and secondary entry
-// (<ns>/k/<encoded K> -> <8B DigestSymbol>) are committed in a single KVEngine.ApplyBatch.
+// Both the primary record (<ns>/digests/<8B DigestSymbol> -> encoded T) and secondary entry
+// (<ns>/keys/<encoded K> -> <8B DigestSymbol>) are committed in a single KVEngine.ApplyBatch.
 // Startup scans only key prefixes and tiny 8-byte secondary values—never reading large payloads.
 type UniqueKeyedKVStore[K comparable, T any] struct {
 	mu          sync.RWMutex
@@ -72,8 +72,8 @@ func NewUniqueKeyedKVStore[K comparable, T any](cfg UniqueKeyedKVStoreConfig[K, 
 		return nil, ErrNilKeyCodec
 	}
 
-	dataPrefix := makeNamespacePrefix(cfg.Namespace, "d/")
-	keyPrefix := makeNamespacePrefix(cfg.Namespace, "k/")
+	dataPrefix := makeNamespacePrefix(cfg.Namespace, kvDigestsPrefix)
+	keyPrefix := makeNamespacePrefix(cfg.Namespace, kvKeysPrefix)
 
 	s := &UniqueKeyedKVStore[K, T]{
 		engine:      cfg.Engine,

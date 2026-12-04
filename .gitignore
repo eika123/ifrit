@@ -77,3 +77,4 @@ experiments/results
 .vscode
 assets/.videos/*
 assets/blobdata
+assets/.blobdata
