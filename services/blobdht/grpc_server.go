@@ -135,19 +135,27 @@ func (m *blobRPCMux) PutChunks(stream blobdhtpb.BlobDHT_PutChunksServer) error {
 	if err != nil {
 		return err
 	}
-	var accepted uint32
 	for {
 		chunk, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return stream.SendAndClose(&blobdhtpb.PutChunksResponse{Accepted: accepted})
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if err := svc.stageIncomingChunk(chunk); err != nil {
-			return err
+		stageErr := svc.stageIncomingChunk(chunk)
+		ack := &blobdhtpb.PutChunkAck{
+			Digest: chunk.GetDigest(),
+			Ok:     stageErr == nil,
 		}
-		accepted++
+		if stageErr != nil {
+			st := status.Convert(stageErr)
+			ack.Error = st.Message()
+			ack.GrpcCode = uint32(st.Code())
+		}
+		if sendErr := stream.Send(ack); sendErr != nil {
+			return sendErr
+		}
 	}
 }
 

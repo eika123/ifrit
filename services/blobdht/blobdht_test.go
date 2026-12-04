@@ -276,3 +276,66 @@ func TestBlobDHT_AbortedUploadLeavesZeroCommittedOrphansAfterTTL(t *testing.T) {
 	d0 := digestmaps.Digest(sha256.Sum256(partial[:16*1024]))
 	assert.False(t, s.HasLocalCommittedChunk(d0))
 }
+
+func TestBlobDHT_PutChunksStreamReuseAndFailover(t *testing.T) {
+	caAddr := startTestCA(t)
+
+	const numNodes = 3
+	clients := make([]*ifrit.Client, numNodes)
+	svcs := make([]*blobdht.Service, numNodes)
+
+	for i := range numNodes {
+		clients[i] = newFastClient(t, caAddr)
+		stagingBytes := int64(2 * 1024 * 1024)
+		if i == 1 {
+			// Node 1 has a tiny RAM-only staging cache (fits only 1 x 16 KiB chunk),
+			// forcing ResourceExhausted PutChunkAck responses and failover to Node 2.
+			stagingBytes = 20 * 1024
+		}
+		svc, err := blobdht.Open(clients[i], "stream-reuse",
+			blobdht.WithPartitions(1),
+			blobdht.WithChunkSize(16*1024),
+			blobdht.WithIngestReplicaFanout(2),
+			blobdht.WithStreamConcurrency(2),
+			blobdht.WithStaging(stagingBytes, time.Minute),
+			blobdht.WithDataPlane(services.DataPlaneConfig{GRPCServers: 1, ConnsPerServer: 1}),
+		)
+		require.NoError(t, err)
+		svcs[i] = svc
+		defer func(s *blobdht.Service) { _ = s.Close() }(svc)
+		go clients[i].Start()
+	}
+
+	require.Eventually(t, func() bool {
+		return svcs[0].Readiness().LiveMembers >= numNodes
+	}, 10*time.Second, 100*time.Millisecond, "all 3 nodes must discover each other")
+
+	// Upload 12 chunks (192 KiB) via Node 0 with concurrency=2:
+	// reuses pooled bidi PutChunks streams and fails over from full Node 1 to Node 2.
+	payload := make([]byte, 12*16*1024)
+	for i := range payload {
+		payload[i] = byte((i*31 + i/257) & 0xFF)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	receipt, created, err := svcs[0].Put(ctx, "media", "reused-stream.bin", "application/octet-stream", bytes.NewReader(payload))
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Len(t, receipt.Chunks, 12)
+	require.NoError(t, blobdht.VerifyUploadReceipt(bytes.NewReader(payload), receipt, 1))
+
+	// Verify Node 2 can serve the full object byte-identically.
+	require.Eventually(t, func() bool {
+		_, _, err := svcs[2].ResolveManifest(ctx, "media", "reused-stream.bin")
+		return err == nil
+	}, 10*time.Second, 100*time.Millisecond)
+
+	rc, _, err := svcs[2].Get(ctx, "media", "reused-stream.bin")
+	require.NoError(t, err)
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	assert.Equal(t, payload, got)
+}

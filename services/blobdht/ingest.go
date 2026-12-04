@@ -1,6 +1,7 @@
 package blobdht
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -13,10 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/eika123/ifrit/digestmaps"
-
 	"github.com/eika123/ifrit/core/discovery"
+	"github.com/eika123/ifrit/digestmaps"
 	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var (
@@ -200,6 +202,9 @@ func (s *Service) streamAndStageChunks(
 		})
 	}
 
+	pool := newIngestStreamPool(withBlobServiceMetadata(uploadCtx, s.serviceID), s)
+	defer pool.close()
+
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
@@ -207,7 +212,7 @@ func (s *Service) streamAndStageChunks(
 				if uploadCtx.Err() != nil {
 					return
 				}
-				peers, err := s.stageChunkToPartition(uploadCtx, job.digest, job.data)
+				peers, err := s.stageChunkToPartition(uploadCtx, pool, job.digest, job.data)
 				if err != nil {
 					setErr(fmt.Errorf("stage chunk %d: %w", job.index, err))
 					return
@@ -296,10 +301,15 @@ func readFullChunk(r io.Reader, buf []byte) (int, error) {
 	return total, nil
 }
 
-// stageChunkToPartition stages (digest, data) to the correct partiton;
-// up to IngestReplicaFanout valid live in the target partition,
+// stageChunkToPartition stages (digest, data) to the correct partition;
+// up to IngestReplicaFanout valid live peers in the target partition,
 // returning the remote peer addresses that staged it.
-func (s *Service) stageChunkToPartition(ctx context.Context, digest digestmaps.Digest, data []byte) ([]string, error) {
+func (s *Service) stageChunkToPartition(
+	ctx context.Context,
+	pool *ingestStreamPool,
+	digest digestmaps.Digest,
+	data []byte,
+) ([]string, error) {
 	part := ChunkPartition(digest, s.cfg.Partitions)
 	fanout := s.cfg.IngestReplicaFanout
 	acked := 0
@@ -328,7 +338,7 @@ func (s *Service) stageChunkToPartition(ctx context.Context, digest digestmaps.D
 		if acked >= fanout {
 			break
 		}
-		if err := s.putChunkToPeer(ctx, peer, digest, data); err != nil {
+		if err := pool.sendChunk(ctx, peer, digest, data); err != nil {
 			lastErr = err
 			continue
 		}
@@ -345,26 +355,180 @@ func (s *Service) stageChunkToPartition(ctx context.Context, digest digestmaps.D
 	return stagedRemote, nil
 }
 
-func (s *Service) putChunkToPeer(ctx context.Context, peer discovery.PeerInfo, digest digestmaps.Digest, data []byte) error {
-	rpcCtx, cancel := context.WithTimeout(withBlobServiceMetadata(ctx, s.serviceID), s.cfg.RPCTimeout)
-	defer cancel()
+type putChunkStream struct {
+	stream blobdhtpb.BlobDHT_PutChunksClient
+	cancel context.CancelFunc
+}
 
-	cc, err := s.globalEp.ConnProvider()(rpcCtx, peer.Addr)
+func (ps *putChunkStream) close() {
+	if ps == nil {
+		return
+	}
+	if ps.stream != nil {
+		_ = ps.stream.CloseSend()
+	}
+	if ps.cancel != nil {
+		ps.cancel()
+	}
+}
+
+// ingestStreamPool caches open bidirectional PutChunks streams per peer address for the
+// duration of a single Put() upload so workers reuse streams across chunks while retaining
+// immediate per-chunk confirmation, per-chunk timeouts, and clean failover.
+type ingestStreamPool struct {
+	uploadCtx  context.Context
+	rpcTimeout time.Duration
+	openStream func(streamCtx context.Context, peerAddr string) (blobdhtpb.BlobDHT_PutChunksClient, error)
+
+	mu     sync.Mutex
+	idle   map[string][]*putChunkStream
+	closed bool
+}
+
+func newIngestStreamPool(uploadCtx context.Context, svc *Service) *ingestStreamPool {
+	return &ingestStreamPool{
+		uploadCtx:  uploadCtx,
+		rpcTimeout: svc.cfg.RPCTimeout,
+		openStream: func(streamCtx context.Context, peerAddr string) (blobdhtpb.BlobDHT_PutChunksClient, error) {
+			dialCtx := streamCtx
+			var dialCancel context.CancelFunc
+			if svc.cfg.RPCTimeout > 0 {
+				dialCtx, dialCancel = context.WithTimeout(streamCtx, svc.cfg.RPCTimeout)
+			}
+			cc, err := svc.globalEp.ConnProvider()(dialCtx, peerAddr)
+			if dialCancel != nil {
+				dialCancel()
+			}
+			if err != nil {
+				return nil, err
+			}
+			return blobdhtpb.NewBlobDHTClient(cc).PutChunks(streamCtx)
+		},
+		idle: make(map[string][]*putChunkStream),
+	}
+}
+
+func (p *ingestStreamPool) acquire(peerAddr string) (*putChunkStream, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, context.Canceled
+	}
+	if list := p.idle[peerAddr]; len(list) > 0 {
+		ps := list[len(list)-1]
+		p.idle[peerAddr] = list[:len(list)-1]
+		p.mu.Unlock()
+		return ps, nil
+	}
+	p.mu.Unlock()
+
+	streamCtx, cancel := context.WithCancel(p.uploadCtx)
+	stream, err := p.openStream(streamCtx, peerAddr)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &putChunkStream{
+		stream: stream,
+		cancel: cancel,
+	}, nil
+}
+
+func (p *ingestStreamPool) release(peerAddr string, ps *putChunkStream) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		ps.close()
+		return
+	}
+	p.idle[peerAddr] = append(p.idle[peerAddr], ps)
+	p.mu.Unlock()
+}
+
+func (p *ingestStreamPool) close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	streams := p.idle
+	p.idle = nil
+	p.mu.Unlock()
+
+	for _, list := range streams {
+		for _, ps := range list {
+			ps.close()
+		}
+	}
+}
+
+func (p *ingestStreamPool) sendChunk(ctx context.Context, peer discovery.PeerInfo, digest digestmaps.Digest, data []byte) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	ps, err := p.acquire(peer.Addr)
 	if err != nil {
 		return err
 	}
-	stream, err := blobdhtpb.NewBlobDHTClient(cc).PutChunks(rpcCtx)
-	if err != nil {
-		return err
+
+	var timedOut bool
+	var timeoutMu sync.Mutex
+	var timer *time.Timer
+	if p.rpcTimeout > 0 {
+		timer = time.AfterFunc(p.rpcTimeout, func() {
+			timeoutMu.Lock()
+			timedOut = true
+			timeoutMu.Unlock()
+			ps.cancel()
+		})
 	}
-	if err := stream.Send(&blobdhtpb.Chunk{
+	stopTimer := func() bool {
+		if timer != nil {
+			timer.Stop()
+		}
+		timeoutMu.Lock()
+		defer timeoutMu.Unlock()
+		return timedOut
+	}
+
+	if err := ps.stream.Send(&blobdhtpb.Chunk{
 		Digest: digest[:],
 		Data:   data,
 	}); err != nil {
+		didTimeout := stopTimer()
+		ps.close()
+		if didTimeout {
+			return context.DeadlineExceeded
+		}
 		return err
 	}
-	_, err = stream.CloseAndRecv()
-	return err
+
+	ack, err := ps.stream.Recv()
+	didTimeout := stopTimer()
+	if err != nil {
+		ps.close()
+		if didTimeout {
+			return context.DeadlineExceeded
+		}
+		return err
+	}
+	if !bytes.Equal(ack.GetDigest(), digest[:]) {
+		ps.close()
+		return fmt.Errorf("%w: PutChunkAck digest mismatch", ErrDigestMismatch)
+	}
+
+	// Stream is healthy; return it to the pool even if the peer rejected this specific chunk.
+	p.release(peer.Addr, ps)
+
+	if !ack.GetOk() {
+		code := codes.Code(ack.GetGrpcCode())
+		if code == codes.OK {
+			code = codes.Internal
+		}
+		return status.Error(code, ack.GetError())
+	}
+	return nil
 }
 
 func (s *Service) sendCommitHints(ctx context.Context, stagedByPeer map[string][][]byte) {

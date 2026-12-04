@@ -40,8 +40,9 @@ service BlobDHT {
     // Lightweight chunk-presence probe so upload verifiers can confirm target partitions hold chunks.
     rpc HasChunks (HasChunksRequest) returns (HasChunksResponse);
 
-    // Ingest: streams Chunks into the target partition peer's bounded TTL staging cache.
-    rpc PutChunks (stream Chunk) returns (PutChunksResponse);
+    // Ingest: bidirectional streaming of Chunks into target partition peers' bounded TTL
+    // staging caches with per-chunk acks for stream reuse and immediate failover.
+    rpc PutChunks (stream Chunk) returns (stream PutChunkAck);
 
     // Fast-path commit hint after global Manifest insertion: promotes staged digests into ratelessIBLT.
     rpc CommitChunks (CommitChunksRequest) returns (CommitChunksResponse);
@@ -74,8 +75,11 @@ message HasChunksResponse {
     repeated bool present = 1; // true if committed (or staged) locally
 }
 
-message PutChunksResponse {
-    uint32 accepted = 1;
+message PutChunkAck {
+    bytes digest = 1;
+    bool ok = 2;
+    string error = 3;
+    uint32 grpc_code = 4; // google.golang.org/grpc/codes.Code when ok == false
 }
 
 message CommitChunksRequest {

@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v3.21.12
-// source: blobdht.proto
+// source: services/blobdht/proto/blobdht.proto
 
 package blobdhtpb
 
@@ -37,8 +37,9 @@ type BlobDHTClient interface {
 	GetManifest(ctx context.Context, in *GetManifestRequest, opts ...grpc.CallOption) (*GetManifestResponse, error)
 	// Lightweight chunk-presence probe so upload verifiers can confirm target partitions hold chunks.
 	HasChunks(ctx context.Context, in *HasChunksRequest, opts ...grpc.CallOption) (*HasChunksResponse, error)
-	// Ingest: streams Chunks into the target partition peer's bounded TTL staging cache.
-	PutChunks(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[Chunk, PutChunksResponse], error)
+	// Ingest: bidirectional streaming of Chunks into target partition peers' bounded TTL
+	// staging caches with per-chunk acks for stream reuse and immediate failover.
+	PutChunks(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Chunk, PutChunkAck], error)
 	// Fast-path commit hint after global Manifest insertion: promotes staged digests into ratelessIBLT.
 	CommitChunks(ctx context.Context, in *CommitChunksRequest, opts ...grpc.CallOption) (*CommitChunksResponse, error)
 	// Playback / Read: bidirectional pipeline streaming verified chunks over (S, C) lanes.
@@ -83,18 +84,18 @@ func (c *blobDHTClient) HasChunks(ctx context.Context, in *HasChunksRequest, opt
 	return out, nil
 }
 
-func (c *blobDHTClient) PutChunks(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[Chunk, PutChunksResponse], error) {
+func (c *blobDHTClient) PutChunks(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Chunk, PutChunkAck], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &BlobDHT_ServiceDesc.Streams[0], BlobDHT_PutChunks_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[Chunk, PutChunksResponse]{ClientStream: stream}
+	x := &grpc.GenericClientStream[Chunk, PutChunkAck]{ClientStream: stream}
 	return x, nil
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type BlobDHT_PutChunksClient = grpc.ClientStreamingClient[Chunk, PutChunksResponse]
+type BlobDHT_PutChunksClient = grpc.BidiStreamingClient[Chunk, PutChunkAck]
 
 func (c *blobDHTClient) CommitChunks(ctx context.Context, in *CommitChunksRequest, opts ...grpc.CallOption) (*CommitChunksResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -129,8 +130,9 @@ type BlobDHTServer interface {
 	GetManifest(context.Context, *GetManifestRequest) (*GetManifestResponse, error)
 	// Lightweight chunk-presence probe so upload verifiers can confirm target partitions hold chunks.
 	HasChunks(context.Context, *HasChunksRequest) (*HasChunksResponse, error)
-	// Ingest: streams Chunks into the target partition peer's bounded TTL staging cache.
-	PutChunks(grpc.ClientStreamingServer[Chunk, PutChunksResponse]) error
+	// Ingest: bidirectional streaming of Chunks into target partition peers' bounded TTL
+	// staging caches with per-chunk acks for stream reuse and immediate failover.
+	PutChunks(grpc.BidiStreamingServer[Chunk, PutChunkAck]) error
 	// Fast-path commit hint after global Manifest insertion: promotes staged digests into ratelessIBLT.
 	CommitChunks(context.Context, *CommitChunksRequest) (*CommitChunksResponse, error)
 	// Playback / Read: bidirectional pipeline streaming verified chunks over (S, C) lanes.
@@ -154,7 +156,7 @@ func (UnimplementedBlobDHTServer) GetManifest(context.Context, *GetManifestReque
 func (UnimplementedBlobDHTServer) HasChunks(context.Context, *HasChunksRequest) (*HasChunksResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method HasChunks not implemented")
 }
-func (UnimplementedBlobDHTServer) PutChunks(grpc.ClientStreamingServer[Chunk, PutChunksResponse]) error {
+func (UnimplementedBlobDHTServer) PutChunks(grpc.BidiStreamingServer[Chunk, PutChunkAck]) error {
 	return status.Error(codes.Unimplemented, "method PutChunks not implemented")
 }
 func (UnimplementedBlobDHTServer) CommitChunks(context.Context, *CommitChunksRequest) (*CommitChunksResponse, error) {
@@ -239,11 +241,11 @@ func _BlobDHT_HasChunks_Handler(srv interface{}, ctx context.Context, dec func(i
 }
 
 func _BlobDHT_PutChunks_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(BlobDHTServer).PutChunks(&grpc.GenericServerStream[Chunk, PutChunksResponse]{ServerStream: stream})
+	return srv.(BlobDHTServer).PutChunks(&grpc.GenericServerStream[Chunk, PutChunkAck]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type BlobDHT_PutChunksServer = grpc.ClientStreamingServer[Chunk, PutChunksResponse]
+type BlobDHT_PutChunksServer = grpc.BidiStreamingServer[Chunk, PutChunkAck]
 
 func _BlobDHT_CommitChunks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CommitChunksRequest)
@@ -298,6 +300,7 @@ var BlobDHT_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "PutChunks",
 			Handler:       _BlobDHT_PutChunks_Handler,
+			ServerStreams: true,
 			ClientStreams: true,
 		},
 		{
@@ -307,5 +310,5 @@ var BlobDHT_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "blobdht.proto",
+	Metadata: "services/blobdht/proto/blobdht.proto",
 }

@@ -49,7 +49,7 @@ check: fmt vet build test test-race
 
 # Recompile all protobuf definitions
 [group('protobuf')]
-proto: proto-gossip proto-reconcile
+proto: proto-gossip proto-reconcile proto-blobdht
 
 # Recompile core gossip protobuf definitions
 [group('protobuf')]
@@ -60,6 +60,11 @@ proto-gossip:
 [group('protobuf')]
 proto-reconcile:
     protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. reconcile/proto/reconcile.proto
+
+# Recompile BlobDHT protobuf definitions
+[group('protobuf')]
+proto-blobdht:
+    protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. services/blobdht/proto/blobdht.proto
 
 [group('local')]
 tui-gossip *args:
