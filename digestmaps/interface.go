@@ -173,10 +173,10 @@ type MutableReverseIndexStore[T any, S Symbol[S]] interface {
 	RemoveByDigest(digest S) (bool, error)
 }
 
-// StagedKeyStore is optionally implemented by backing stores that persist
-// uncommitted items on disk and promote them metadata-only into committed storage by key K.
-type StagedKeyStore[K comparable] interface {
-	PromoteStagedBatch(keys []K) ([]DigestSymbol, error)
+// ZeroCopyStagedStore is optionally implemented by backing stores that persist
+// uncommitted items on disk and promote them metadata-only into committed storage by FullDigest.
+type ZeroCopyStagedStore[FullDigest comparable] interface {
+	PromoteStaged(fullDigests []FullDigest) ([]DigestSymbol, error)
 }
 
 // VersionedItem wraps an arbitrary value T with a monotonically ordered uint64 version.

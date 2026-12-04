@@ -189,7 +189,7 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 			}
 		}
 
-		certsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*pki.Certificate]{
+		certsKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*pki.Certificate]{
 			Engine:             eng,
 			Namespace:          "certs",
 			Hasher:             digestmaps.MustDefaultHasher[*pki.Certificate](),
@@ -199,9 +199,9 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		})
 		if err != nil {
 			closeOnErr()
-			return nil, fmt.Errorf("open certs kv store: %w", err)
+			return nil, fmt.Errorf("open certs persistent store: %w", err)
 		}
-		notesKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.Note]{
+		notesKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*discovery.Note]{
 			Engine:             eng,
 			Namespace:          "notes",
 			Hasher:             digestmaps.MustDefaultHasher[*discovery.Note](),
@@ -211,9 +211,9 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		})
 		if err != nil {
 			closeOnErr()
-			return nil, fmt.Errorf("open notes kv store: %w", err)
+			return nil, fmt.Errorf("open notes persistent store: %w", err)
 		}
-		accsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.Accusation]{
+		accsKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*discovery.Accusation]{
 			Engine:             eng,
 			Namespace:          "accs",
 			Hasher:             digestmaps.MustDefaultHasher[*discovery.Accusation](),
@@ -223,9 +223,9 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		})
 		if err != nil {
 			closeOnErr()
-			return nil, fmt.Errorf("open accusations kv store: %w", err)
+			return nil, fmt.Errorf("open accusations persistent store: %w", err)
 		}
-		servicesKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.ServiceNote]{
+		servicesKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*discovery.ServiceNote]{
 			Engine:             eng,
 			Namespace:          "services",
 			Hasher:             digestmaps.MustDefaultHasher[*discovery.ServiceNote](),
@@ -235,9 +235,9 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		})
 		if err != nil {
 			closeOnErr()
-			return nil, fmt.Errorf("open services kv store: %w", err)
+			return nil, fmt.Errorf("open services persistent store: %w", err)
 		}
-		serviceAccsKV, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[*discovery.ServiceAccusation]{
+		serviceAccsKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*discovery.ServiceAccusation]{
 			Engine:             eng,
 			Namespace:          "service_accs",
 			Hasher:             digestmaps.MustDefaultHasher[*discovery.ServiceAccusation](),
@@ -247,7 +247,7 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		})
 		if err != nil {
 			closeOnErr()
-			return nil, fmt.Errorf("open service accusations kv store: %w", err)
+			return nil, fmt.Errorf("open service accusations persistent store: %w", err)
 		}
 
 		certs, err := wrapControlStore[*pki.Certificate](certsKV, useNaive)

@@ -108,21 +108,21 @@ func decodeManifestMeta(raw []byte) (manifestMeta, error) {
 	return m, nil
 }
 
-// KVManifestStoreConfig configures a KVEngine-backed ManifestStore.
+// KVManifestStoreConfig configures a PersistenceEngine-backed ManifestStore.
 type KVManifestStoreConfig struct {
-	Engine             digestmaps.KVEngine
+	Engine             digestmaps.PersistenceEngine
 	SyncMode           digestmaps.SyncMode
 	CloseEngineOnClose bool
 }
 
-// KVManifestStore implements ManifestStore over any digestmaps.KVEngine (such as
+// KVManifestStore implements ManifestStore over any digestmaps.PersistenceEngine (such as
 // Pebble v2). Keys are partitioned into three prefixes:
 //   - meta/<bucket>\x00<key>     -> compact inline manifestMeta (~100B, stays in LSM)
 //   - buckets/<bucket>           -> empty marker for O(buckets) ListBuckets
 //   - payloads/<8B DigestSymbol> -> canonical marshaled Manifest protobuf (separated into .blob when large)
 type KVManifestStore struct {
 	mu          sync.RWMutex
-	engine      digestmaps.KVEngine
+	engine      digestmaps.PersistenceEngine
 	syncWrites  bool
 	closeEngine bool
 	closed      bool
@@ -134,7 +134,7 @@ type KVManifestStore struct {
 var _ ManifestStore = (*KVManifestStore)(nil)
 
 // NewKVManifestStore opens a KVManifestStore over cfg.Engine and rebuilds its
-// in-memory DigestSymbol set via a key-only scan of p/ without reading manifest payloads.
+// in-memory DigestSymbol set via a key-only scan of payloads/ without reading manifest payloads.
 func NewKVManifestStore(cfg KVManifestStoreConfig) (*KVManifestStore, error) {
 	if cfg.Engine == nil {
 		return nil, digestmaps.ErrNilEngine
@@ -538,7 +538,7 @@ func (s *KVManifestStore) ListPrefix(bucket, prefix string) ([]ObjectSummary, er
 	return out, nil
 }
 
-// Close closes the store (and its underlying KVEngine if CloseEngineOnClose is true).
+// Close closes the store (and its underlying PersistenceEngine if CloseEngineOnClose is true).
 func (s *KVManifestStore) Close() error {
 	s.mu.Lock()
 	if s.closed {

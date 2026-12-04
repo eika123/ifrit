@@ -8,11 +8,11 @@ import (
 )
 
 var (
-	// ErrNilEngine is returned when constructing a KV-backed store with a nil KVEngine.
-	ErrNilEngine = errors.New("digestmaps: kv engine cannot be nil")
-	// ErrNilCodec is returned when constructing a KV-backed store with a nil KVCodec.
-	ErrNilCodec = errors.New("digestmaps: kv codec cannot be nil")
-	// ErrStoreClosed is returned when operating on a closed KV-backed store.
+	// ErrNilEngine is returned when constructing a persistent store with a nil PersistenceEngine.
+	ErrNilEngine = errors.New("digestmaps: persistence engine cannot be nil")
+	// ErrNilCodec is returned when constructing a persistent store with a nil PersistenceCodec.
+	ErrNilCodec = errors.New("digestmaps: persistence codec cannot be nil")
+	// ErrStoreClosed is returned when operating on a closed persistent store.
 	ErrStoreClosed = errors.New("digestmaps: store is closed")
 	// ErrInvalidSyncMode is returned when parsing an unrecognized SyncMode string.
 	ErrInvalidSyncMode = errors.New("digestmaps: invalid sync mode")
@@ -60,7 +60,7 @@ func ParseSyncMode(s string, defaultMode SyncMode) (SyncMode, error) {
 	}
 }
 
-// BatchOpKind identifies a mutation inside an atomic KVEngine.ApplyBatch call.
+// BatchOpKind identifies a mutation inside an atomic PersistenceEngine.ApplyBatch call.
 type BatchOpKind uint8
 
 const (
@@ -75,31 +75,31 @@ type BatchOp struct {
 	Value []byte
 }
 
-// KVCodec serializes and deserializes typed items for KV-backed stores.
+// PersistenceCodec serializes and deserializes typed items for persistent stores.
 // Its method signatures intentionally match reconcile.ItemCodec[T].
-type KVCodec[T any] interface {
+type PersistenceCodec[T any] interface {
 	Encode(item T) ([]byte, error)
 	Decode(data []byte) (T, error)
 }
 
-// BytesKVCodec is a zero-overhead pass-through KVCodec for raw []byte items.
-type BytesKVCodec struct{}
+// BytesPersistenceCodec is a zero-overhead pass-through PersistenceCodec for raw []byte items.
+type BytesPersistenceCodec struct{}
 
-func (BytesKVCodec) Encode(b []byte) ([]byte, error) { return b, nil }
+func (BytesPersistenceCodec) Encode(b []byte) ([]byte, error) { return b, nil }
 
-func (BytesKVCodec) Decode(data []byte) ([]byte, error) {
+func (BytesPersistenceCodec) Decode(data []byte) ([]byte, error) {
 	out := make([]byte, len(data))
 	copy(out, data)
 	return out, nil
 }
 
-// KVEngine is the strategy interface implemented by pluggable embedded key-value
-// storage engines (such as digestmaps/pebblekv or alternative engines for benchmarking).
+// PersistenceEngine is the strategy interface implemented by pluggable embedded
+// ordered storage engines (such as digestmaps/pebblekv or alternative benchmark engines).
 //
 // Implementations must be safe for concurrent use by multiple goroutines, store keys
 // in lexicographical byte order, and return owned byte slices from Get (or copy before
 // returning) so callers may retain them safely.
-type KVEngine interface {
+type PersistenceEngine interface {
 	io.Closer
 
 	// Get retrieves the value associated with key, returning (nil, false, nil) if absent.
@@ -133,7 +133,7 @@ type KVEngine interface {
 
 // PrefixUpperBound returns the smallest byte slice strictly greater than every key
 // sharing prefix, or nil if prefix is empty or consists solely of 0xFF bytes.
-// Useful for setting exclusive upper bounds on ordered KV iterators.
+// Useful for setting exclusive upper bounds on ordered storage iterators.
 func PrefixUpperBound(prefix []byte) []byte {
 	if len(prefix) == 0 {
 		return nil

@@ -163,9 +163,9 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		eng, err := engineFactory(chunkDir, pebblekv.DefaultValueSeparationMinSize)
 		if err != nil {
 			closeManifests()
-			return nil, fmt.Errorf("blobdht: open chunk kv engine %q: %w", chunkDir, err)
+			return nil, fmt.Errorf("blobdht: open chunk persistence engine %q: %w", chunkDir, err)
 		}
-		kvChunks, err := NewKVChunkStore(KVChunkStoreConfig{
+		persistentChunks, err := NewPersistentChunkStore(PersistentChunkStoreConfig{
 			Engine:             eng,
 			Namespace:          "chunks",
 			SyncMode:           cfg.ChunkSyncMode,
@@ -176,7 +176,7 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 			closeManifests()
 			return nil, err
 		}
-		chunks = kvChunks
+		chunks = persistentChunks
 		ownsChunks = true
 	} else {
 		chunks = newMemChunkStore()
@@ -195,8 +195,8 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		MaxDiskBytes: cfg.StagingMaxDiskBytes,
 		TTL:          cfg.StagingTTL,
 	}
-	if staged, ok := chunks.(stagedChunkStore); ok {
-		stagingCfg.SpillBackend = newKVSpillBackend(staged)
+	if zeroCopyStore, ok := chunks.(zeroCopyChunkStore); ok {
+		stagingCfg.SpillBackend = newZeroCopySpillBackend(zeroCopyStore)
 		legacyDir := cfg.StagingDir
 		if legacyDir == "" && cfg.DataDir != "" {
 			legacyDir = filepath.Join(cfg.DataDir, serviceID, "staging")
@@ -519,8 +519,8 @@ func wrapReconcileStore[T any](base digestmaps.ReverseIndexStore[T, digestmaps.D
 
 // promoteDigests promotes the specified digests from local staging into the committed
 // partition store (invoked by the fast-path CommitChunks RPC and manifest applier).
-// Resident RAM chunks commit in one InsertBatch call; KV-spilled chunks promote via a
-// single metadata-only reconcile.PromoteStaged batch with zero payload reads or rewrites.
+// Resident RAM chunks commit in one InsertBatch call; zero-copy spilled chunks promote via
+// a single metadata-only reconcile.PromoteStaged batch with zero payload reads or rewrites.
 func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 	eligible := make([]digestmaps.Digest, 0, len(rawDigests))
 	for _, raw := range rawDigests {
@@ -534,25 +534,25 @@ func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 		return 0
 	}
 
-	var kvAdded int
-	var promoteKV func([]digestmaps.Digest) error
+	var zeroCopyAdded int
+	var zeroCopyPromote func([]digestmaps.Digest) error
 	if reconcile.SupportsStagedPromotion[digestmaps.Digest](s.chunksStore) {
-		promoteKV = func(kvDigests []digestmaps.Digest) error {
-			syms, err := reconcile.PromoteStaged(s.chunksStore, kvDigests)
+		zeroCopyPromote = func(spilledDigests []digestmaps.Digest) error {
+			syms, err := reconcile.PromoteStaged(s.chunksStore, spilledDigests)
 			if err != nil {
 				return err
 			}
-			kvAdded = len(syms)
+			zeroCopyAdded = len(syms)
 			return nil
 		}
 	}
 
-	ramChunks, _, kvErr := s.staging.TakeForPromotion(eligible, promoteKV)
-	if kvErr != nil {
-		log.Error("blobdht: zero-copy promote staged chunks failed", "service", s.serviceID, "err", kvErr)
+	ramChunks, _, zeroCopyErr := s.staging.TakeForPromotion(eligible, zeroCopyPromote)
+	if zeroCopyErr != nil {
+		log.Error("blobdht: zero-copy promote staged chunks failed", "service", s.serviceID, "err", zeroCopyErr)
 	}
 
-	promoted := uint32(kvAdded)
+	promoted := uint32(zeroCopyAdded)
 	if len(ramChunks) > 0 {
 		added, err := s.chunksStore.InsertBatch(ramChunks...)
 		if err != nil {

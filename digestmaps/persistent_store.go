@@ -8,57 +8,58 @@ import (
 )
 
 const (
-	// kvDigestsPrefix stores encoded item payloads keyed by their 8-byte DigestSymbol:
-	// <namespace>/digests/<8B DigestSymbol> -> encoded item payload.
-	kvDigestsPrefix = "digests/"
-	// kvKeysPrefix stores the committed secondary index mapping each unique key K to its DigestSymbol:
-	// <namespace>/keys/<encoded K> -> <8B DigestSymbol>.
-	kvKeysPrefix = "keys/"
-	// kvStagingPrefix stores uncommitted staging lease markers for zero-copy KV staging:
-	// <namespace>/staging/<encoded K> -> <8B DigestSymbol>.
-	kvStagingPrefix = "staging/"
+	// persistSymbolsPrefix stores encoded item payloads indexed by their 8-byte DigestSymbol:
+	// <namespace>/symbols/<8B DigestSymbol> -> encoded item payload.
+	persistSymbolsPrefix = "symbols/"
+	// persistFullDigestsPrefix stores the committed secondary index mapping each unique
+	// FullDigest to its 8-byte DigestSymbol: <namespace>/full_digests/<encoded FullDigest> -> <8B DigestSymbol>.
+	persistFullDigestsPrefix = "full_digests/"
+	// persistStagingPrefix stores uncommitted staging leases for zero-copy on-disk staging:
+	// <namespace>/staging/<encoded FullDigest> -> <8B DigestSymbol>.
+	persistStagingPrefix = "staging/"
 )
 
-// KVStoreConfig configures a KV-backed MutableReverseIndexStore.
-type KVStoreConfig[T any] struct {
-	// Engine is the backing KVEngine strategy (required).
-	Engine KVEngine
-	// Namespace optionally prefixes all keys written by this store so multiple logical
-	// stores (e.g. Fireflies' five control stores) can share a single KVEngine instance.
+// PersistentStoreConfig configures a PersistenceEngine-backed MutableReverseIndexStore.
+type PersistentStoreConfig[T any] struct {
+	// Engine is the backing PersistenceEngine strategy (required).
+	Engine PersistenceEngine
+	// Namespace optionally prefixes all records written by this store so multiple logical
+	// stores (e.g. Fireflies' five control stores) can share a single PersistenceEngine instance.
 	Namespace string
 	// Hasher computes deterministic 64-bit DigestSymbols for elements (required).
 	Hasher Hasher[T, DigestSymbol]
 	// Codec encodes/decodes elements for persistence (required).
-	Codec KVCodec[T]
+	Codec PersistenceCodec[T]
 	// SyncMode controls whether writes fsync to disk (default SyncNever).
 	SyncMode SyncMode
-	// CloseEngineOnClose determines whether Store.Close() also closes Engine.
+	// CloseEngineOnClose determines whether Close() also closes Engine.
 	// Set to true when this store exclusively owns Engine; set to false when Engine
 	// is shared across multiple namespaced stores and closed by the owner.
 	CloseEngineOnClose bool
 }
 
-// KVStore implements MutableReverseIndexStore[T, DigestSymbol] backed by any pluggable KVEngine.
+// PersistentStore implements MutableReverseIndexStore[T, DigestSymbol] backed by any
+// pluggable PersistenceEngine.
 //
 // Only compact 64-bit DigestSymbols (~16-24 B/entry) and the cumulative XOR fingerprint
 // reside in Go heap memory; item payloads are stored on disk and cached by the OS page cache.
-type KVStore[T any] struct {
-	mu          sync.RWMutex
-	engine      KVEngine
-	dataPrefix  []byte
-	hasher      Hasher[T, DigestSymbol]
-	codec       KVCodec[T]
-	syncWrites  bool
-	closeEngine bool
-	closed      bool
+type PersistentStore[T any] struct {
+	mu           sync.RWMutex
+	engine       PersistenceEngine
+	symbolPrefix []byte
+	hasher       Hasher[T, DigestSymbol]
+	codec        PersistenceCodec[T]
+	syncWrites   bool
+	closeEngine  bool
+	closed       bool
 
 	digests     map[DigestSymbol]struct{}
 	fingerprint DigestSymbol
 }
 
-// NewKVStore opens a KVStore over cfg.Engine, rebuilding the in-memory digest index and
-// cumulative XOR fingerprint via a key-only scan (zero value/blob payload I/O).
-func NewKVStore[T any](cfg KVStoreConfig[T]) (*KVStore[T], error) {
+// NewPersistentStore opens a PersistentStore over cfg.Engine, rebuilding the in-memory
+// digest index and cumulative XOR fingerprint via a key-only scan (zero payload I/O).
+func NewPersistentStore[T any](cfg PersistentStoreConfig[T]) (*PersistentStore[T], error) {
 	if cfg.Engine == nil {
 		return nil, ErrNilEngine
 	}
@@ -69,21 +70,21 @@ func NewKVStore[T any](cfg KVStoreConfig[T]) (*KVStore[T], error) {
 		return nil, ErrNilCodec
 	}
 
-	prefix := makeNamespacePrefix(cfg.Namespace, kvDigestsPrefix)
-	s := &KVStore[T]{
-		engine:      cfg.Engine,
-		dataPrefix:  prefix,
-		hasher:      cfg.Hasher,
-		codec:       cfg.Codec,
-		syncWrites:  cfg.SyncMode == SyncAlways,
-		closeEngine: cfg.CloseEngineOnClose,
-		digests:     make(map[DigestSymbol]struct{}),
+	prefix := makeNamespacePrefix(cfg.Namespace, persistSymbolsPrefix)
+	s := &PersistentStore[T]{
+		engine:       cfg.Engine,
+		symbolPrefix: prefix,
+		hasher:       cfg.Hasher,
+		codec:        cfg.Codec,
+		syncWrites:   cfg.SyncMode == SyncAlways,
+		closeEngine:  cfg.CloseEngineOnClose,
+		digests:      make(map[DigestSymbol]struct{}),
 	}
 
 	expectedKeyLen := len(prefix) + DigestSymbolSize
 	if err := cfg.Engine.ScanKeys(prefix, func(key []byte) error {
 		if len(key) != expectedKeyLen {
-			return fmt.Errorf("digestmaps: corrupt kv digest key length %d (want %d)", len(key), expectedKeyLen)
+			return fmt.Errorf("digestmaps: corrupt persistent symbol key length %d (want %d)", len(key), expectedKeyLen)
 		}
 		d := DigestSymbol(binary.BigEndian.Uint64(key[len(prefix):]))
 		if _, dup := s.digests[d]; !dup {
@@ -92,7 +93,7 @@ func NewKVStore[T any](cfg KVStoreConfig[T]) (*KVStore[T], error) {
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("digestmaps: scan kv keys for namespace %q: %w", cfg.Namespace, err)
+		return nil, fmt.Errorf("digestmaps: scan persistent symbols for namespace %q: %w", cfg.Namespace, err)
 	}
 
 	return s, nil
@@ -109,7 +110,7 @@ func makeNamespacePrefix(namespace, kind string) []byte {
 	return out
 }
 
-func encodeDigestKey(prefix []byte, d DigestSymbol) []byte {
+func encodeSymbolKey(prefix []byte, d DigestSymbol) []byte {
 	key := make([]byte, len(prefix)+DigestSymbolSize)
 	copy(key, prefix)
 	binary.BigEndian.PutUint64(key[len(prefix):], uint64(d))
@@ -117,26 +118,22 @@ func encodeDigestKey(prefix []byte, d DigestSymbol) []byte {
 }
 
 // Digest computes and returns the deterministic DigestSymbol for item.
-func (s *KVStore[T]) Digest(item T) DigestSymbol {
+func (s *PersistentStore[T]) Digest(item T) DigestSymbol {
 	return s.hasher(item)
 }
 
-// Insert persists item into the backing KVEngine and updates the in-memory digest index
-// and XOR fingerprint only if persistence succeeds.
-func (s *KVStore[T]) Insert(item T) (DigestSymbol, bool, error) {
+// Insert persists item into the backing PersistenceEngine and updates the in-memory digest
+// index and XOR fingerprint only if persistence succeeds.
+func (s *PersistentStore[T]) Insert(item T) (DigestSymbol, bool, error) {
 	d := s.hasher(item)
 
-	// Fast path: duplicate check under read lock before encoding.
-	s.mu.RLock()
-	if s.closed {
-		s.mu.RUnlock()
-		return d, false, ErrStoreClosed
+	alreadyPresent, err := s.hasDigestForInsert(d)
+	if err != nil {
+		return d, false, err
 	}
-	if _, exists := s.digests[d]; exists {
-		s.mu.RUnlock()
+	if alreadyPresent {
 		return d, false, nil
 	}
-	s.mu.RUnlock()
 
 	raw, err := s.codec.Encode(item)
 	if err != nil {
@@ -153,7 +150,7 @@ func (s *KVStore[T]) Insert(item T) (DigestSymbol, bool, error) {
 		return d, false, nil
 	}
 
-	if err := s.engine.Set(encodeDigestKey(s.dataPrefix, d), raw, s.syncWrites); err != nil {
+	if err := s.engine.Set(encodeSymbolKey(s.symbolPrefix, d), raw, s.syncWrites); err != nil {
 		return d, false, fmt.Errorf("digestmaps: persist item %d: %w", d, err)
 	}
 
@@ -162,26 +159,32 @@ func (s *KVStore[T]) Insert(item T) (DigestSymbol, bool, error) {
 	return d, true, nil
 }
 
-// InsertBatch persists multiple new elements atomically in a single KVEngine batch.
-func (s *KVStore[T]) InsertBatch(elems ...T) (int, error) {
-	if len(elems) == 0 {
-		return 0, nil
-	}
-
-	type pendingItem struct {
-		digest DigestSymbol
-		raw    []byte
-	}
-
-	// Pre-hash and pre-encode outside the write lock, deduplicating within the batch.
-	seenInBatch := make(map[DigestSymbol]struct{}, len(elems))
-	candidates := make([]pendingItem, 0, len(elems))
-
+func (s *PersistentStore[T]) hasDigestForInsert(d DigestSymbol) (bool, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if s.closed {
-		s.mu.RUnlock()
-		return 0, ErrStoreClosed
+		return false, ErrStoreClosed
 	}
+	_, exists := s.digests[d]
+	return exists, nil
+}
+
+type pendingPersistItem struct {
+	digest DigestSymbol
+	raw    []byte
+}
+
+func (s *PersistentStore[T]) collectBatchCandidates(elems []T) ([]pendingPersistItem, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, ErrStoreClosed
+	}
+
+	seenInBatch := make(map[DigestSymbol]struct{}, len(elems))
+	candidates := make([]pendingPersistItem, 0, len(elems))
 	for _, elem := range elems {
 		d := s.hasher(elem)
 		if _, dup := seenInBatch[d]; dup {
@@ -193,15 +196,22 @@ func (s *KVStore[T]) InsertBatch(elems ...T) (int, error) {
 		seenInBatch[d] = struct{}{}
 		raw, err := s.codec.Encode(elem)
 		if err != nil {
-			s.mu.RUnlock()
-			return 0, fmt.Errorf("digestmaps: encode batch item: %w", err)
+			return nil, fmt.Errorf("digestmaps: encode batch item: %w", err)
 		}
-		candidates = append(candidates, pendingItem{digest: d, raw: raw})
+		candidates = append(candidates, pendingPersistItem{digest: d, raw: raw})
 	}
-	s.mu.RUnlock()
+	return candidates, nil
+}
 
-	if len(candidates) == 0 {
+// InsertBatch persists multiple new elements atomically in a single PersistenceEngine batch.
+func (s *PersistentStore[T]) InsertBatch(elems ...T) (int, error) {
+	if len(elems) == 0 {
 		return 0, nil
+	}
+
+	candidates, err := s.collectBatchCandidates(elems)
+	if err != nil || len(candidates) == 0 {
+		return 0, err
 	}
 
 	s.mu.Lock()
@@ -219,7 +229,7 @@ func (s *KVStore[T]) InsertBatch(elems ...T) (int, error) {
 		}
 		ops = append(ops, BatchOp{
 			Kind:  BatchSet,
-			Key:   encodeDigestKey(s.dataPrefix, c.digest),
+			Key:   encodeSymbolKey(s.symbolPrefix, c.digest),
 			Value: c.raw,
 		})
 		toAdd = append(toAdd, c.digest)
@@ -240,12 +250,12 @@ func (s *KVStore[T]) InsertBatch(elems ...T) (int, error) {
 }
 
 // Contains retrieves the stored element matching item's digest.
-func (s *KVStore[T]) Contains(item T) (T, bool, error) {
+func (s *PersistentStore[T]) Contains(item T) (T, bool, error) {
 	return s.GetByDigest(s.hasher(item))
 }
 
 // ContainsDigest reports in O(1) without disk I/O whether digest is in the store.
-func (s *KVStore[T]) ContainsDigest(digest DigestSymbol) bool {
+func (s *PersistentStore[T]) ContainsDigest(digest DigestSymbol) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -253,8 +263,8 @@ func (s *KVStore[T]) ContainsDigest(digest DigestSymbol) bool {
 	return exists
 }
 
-// GetByDigest retrieves and decodes the element matching digest from the backing KVEngine.
-func (s *KVStore[T]) GetByDigest(digest DigestSymbol) (T, bool, error) {
+// GetByDigest retrieves and decodes the element matching digest from the backing PersistenceEngine.
+func (s *PersistentStore[T]) GetByDigest(digest DigestSymbol) (T, bool, error) {
 	var zero T
 
 	s.mu.RLock()
@@ -267,7 +277,7 @@ func (s *KVStore[T]) GetByDigest(digest DigestSymbol) (T, bool, error) {
 		return zero, false, nil
 	}
 
-	raw, found, err := s.engine.Get(encodeDigestKey(s.dataPrefix, digest))
+	raw, found, err := s.engine.Get(encodeSymbolKey(s.symbolPrefix, digest))
 	if err != nil {
 		return zero, false, fmt.Errorf("digestmaps: read item %d: %w", digest, err)
 	}
@@ -282,7 +292,7 @@ func (s *KVStore[T]) GetByDigest(digest DigestSymbol) (T, bool, error) {
 }
 
 // GetByDigests retrieves multiple elements by their digests.
-func (s *KVStore[T]) GetByDigests(digests []DigestSymbol) ([]T, bool, error) {
+func (s *PersistentStore[T]) GetByDigests(digests []DigestSymbol) ([]T, bool, error) {
 	if len(digests) == 0 {
 		return nil, true, nil
 	}
@@ -301,7 +311,7 @@ func (s *KVStore[T]) GetByDigests(digests []DigestSymbol) ([]T, bool, error) {
 			allFound = false
 			continue
 		}
-		raw, found, err := s.engine.Get(encodeDigestKey(s.dataPrefix, d))
+		raw, found, err := s.engine.Get(encodeSymbolKey(s.symbolPrefix, d))
 		if err != nil {
 			return nil, false, fmt.Errorf("digestmaps: read item %d: %w", d, err)
 		}
@@ -319,7 +329,7 @@ func (s *KVStore[T]) GetByDigests(digests []DigestSymbol) ([]T, bool, error) {
 }
 
 // DigestsCopy returns a newly allocated slice of all digests in the store in O(N) RAM time.
-func (s *KVStore[T]) DigestsCopy() ([]DigestSymbol, error) {
+func (s *PersistentStore[T]) DigestsCopy() ([]DigestSymbol, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -335,7 +345,7 @@ func (s *KVStore[T]) DigestsCopy() ([]DigestSymbol, error) {
 }
 
 // Fingerprint returns the cumulative XOR sum of all stored digests in O(1).
-func (s *KVStore[T]) Fingerprint() DigestSymbol {
+func (s *PersistentStore[T]) Fingerprint() DigestSymbol {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -343,7 +353,7 @@ func (s *KVStore[T]) Fingerprint() DigestSymbol {
 }
 
 // Size returns the number of items in the store in O(1).
-func (s *KVStore[T]) Size() int {
+func (s *PersistentStore[T]) Size() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -351,16 +361,16 @@ func (s *KVStore[T]) Size() int {
 }
 
 // Empty reports whether the store contains no items in O(1).
-func (s *KVStore[T]) Empty() bool {
+func (s *PersistentStore[T]) Empty() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return len(s.digests) == 0
 }
 
-// ForEach streams every persisted element from the backing KVEngine and invokes fn.
+// ForEach streams every persisted element from the backing PersistenceEngine and invokes fn.
 // Returning ErrStopIteration halts iteration early and returns nil.
-func (s *KVStore[T]) ForEach(fn func(elem T) error) error {
+func (s *PersistentStore[T]) ForEach(fn func(elem T) error) error {
 	if fn == nil {
 		return nil
 	}
@@ -372,7 +382,7 @@ func (s *KVStore[T]) ForEach(fn func(elem T) error) error {
 		return ErrStoreClosed
 	}
 
-	err := s.engine.ScanPrefix(s.dataPrefix, func(_, raw []byte) error {
+	err := s.engine.ScanPrefix(s.symbolPrefix, func(_, raw []byte) error {
 		elem, decErr := s.codec.Decode(raw)
 		if decErr != nil {
 			return fmt.Errorf("digestmaps: decode during ForEach: %w", decErr)
@@ -385,13 +395,13 @@ func (s *KVStore[T]) ForEach(fn func(elem T) error) error {
 	return err
 }
 
-// Remove deletes item from the backing KVEngine and updates the digest index and XOR fingerprint.
-func (s *KVStore[T]) Remove(item T) (bool, error) {
+// Remove deletes item from the backing PersistenceEngine and updates the digest index and XOR fingerprint.
+func (s *PersistentStore[T]) Remove(item T) (bool, error) {
 	return s.RemoveByDigest(s.hasher(item))
 }
 
-// RemoveByDigest deletes the item matching digest from the backing KVEngine.
-func (s *KVStore[T]) RemoveByDigest(digest DigestSymbol) (bool, error) {
+// RemoveByDigest deletes the item matching digest from the backing PersistenceEngine.
+func (s *PersistentStore[T]) RemoveByDigest(digest DigestSymbol) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -402,7 +412,7 @@ func (s *KVStore[T]) RemoveByDigest(digest DigestSymbol) (bool, error) {
 		return false, nil
 	}
 
-	if err := s.engine.Delete(encodeDigestKey(s.dataPrefix, digest), s.syncWrites); err != nil {
+	if err := s.engine.Delete(encodeSymbolKey(s.symbolPrefix, digest), s.syncWrites); err != nil {
 		return false, fmt.Errorf("digestmaps: delete item %d: %w", digest, err)
 	}
 
@@ -411,8 +421,8 @@ func (s *KVStore[T]) RemoveByDigest(digest DigestSymbol) (bool, error) {
 	return true, nil
 }
 
-// Compact triggers compaction / obsolete blob reclamation on the underlying KVEngine.
-func (s *KVStore[T]) Compact() error {
+// Compact triggers compaction / obsolete blob reclamation on the underlying PersistenceEngine.
+func (s *PersistentStore[T]) Compact() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -422,8 +432,8 @@ func (s *KVStore[T]) Compact() error {
 	return s.engine.Compact()
 }
 
-// Close marks the store closed and closes the underlying KVEngine if CloseEngineOnClose is true.
-func (s *KVStore[T]) Close() error {
+// Close marks the store closed and closes the underlying PersistenceEngine if CloseEngineOnClose is true.
+func (s *PersistentStore[T]) Close() error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

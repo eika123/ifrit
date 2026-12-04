@@ -62,7 +62,7 @@ type mockStagedStringStore struct {
 	staged map[string]string
 }
 
-func (m *mockStagedStringStore) PromoteStagedBatch(keys []string) ([]digestmaps.DigestSymbol, error) {
+func (m *mockStagedStringStore) PromoteStaged(keys []string) ([]digestmaps.DigestSymbol, error) {
 	var added []digestmaps.DigestSymbol
 	for _, k := range keys {
 		val, ok := m.staged[k]

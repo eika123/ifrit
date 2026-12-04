@@ -37,7 +37,7 @@ const (
 	DefaultRewriteMinimumAge = 5 * time.Minute
 )
 
-// Config configures a Pebble v2-backed digestmaps.KVEngine.
+// Config configures a Pebble v2-backed digestmaps.PersistenceEngine.
 type Config struct {
 	// Dir is the filesystem directory for the Pebble database. Required.
 	Dir string
@@ -69,14 +69,14 @@ type Config struct {
 	Logger pebble.Logger
 }
 
-// Engine implements digestmaps.KVEngine backed by CockroachDB Pebble v2.
+// Engine implements digestmaps.PersistenceEngine backed by CockroachDB Pebble v2.
 type Engine struct {
 	mu     sync.RWMutex
 	db     *pebble.DB
 	closed bool
 }
 
-var _ digestmaps.KVEngine = (*Engine)(nil)
+var _ digestmaps.PersistenceEngine = (*Engine)(nil)
 
 // Open opens or creates a Pebble v2 database at cfg.Dir.
 func Open(cfg Config) (*Engine, error) {
@@ -141,7 +141,7 @@ func Open(cfg Config) (*Engine, error) {
 
 // OpenDir is a convenience helper that opens a Pebble v2 engine at dir with
 // default settings and an optional value separation threshold (0 uses DefaultValueSeparationMinSize).
-func OpenDir(dir string, valueSepMinSize int) (digestmaps.KVEngine, error) {
+func OpenDir(dir string, valueSepMinSize int) (digestmaps.PersistenceEngine, error) {
 	return Open(Config{
 		Dir:                    dir,
 		ValueSeparationMinSize: valueSepMinSize,

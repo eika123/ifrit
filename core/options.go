@@ -7,10 +7,10 @@ import (
 	"github.com/eika123/ifrit/digestmaps"
 )
 
-// ControlEngineFactory opens a digestmaps.KVEngine at dir for Fireflies control store
+// ControlEngineFactory opens a digestmaps.PersistenceEngine at dir for Fireflies control store
 // persistence (certs, notes, accusations, services, service_accs). When nil, Pebble v2
 // (pebblekv.OpenDir) is used whenever ControlStoreDir is non-empty.
-type ControlEngineFactory func(dir string, valueSepMinSize int) (digestmaps.KVEngine, error)
+type ControlEngineFactory func(dir string, valueSepMinSize int) (digestmaps.PersistenceEngine, error)
 
 // Options configures a Fireflies Node at construction time.
 // Zero-valued fields fall back to DefaultOptions() when passed to NewNode.
@@ -29,7 +29,7 @@ type Options struct {
 	VizUpdateInterval      time.Duration
 
 	// ControlStoreDir enables persistent Fireflies control stores (all 5 stores share
-	// one KVEngine via key prefixes) when non-empty. Empty string uses in-memory stores.
+	// one PersistenceEngine via key prefixes) when non-empty. Empty string uses in-memory stores.
 	ControlStoreDir string
 	// ControlStoreSyncMode controls fsync durability for control store writes:
 	// "always" (default, fsync every write) or "never" (OS page cache writeback).

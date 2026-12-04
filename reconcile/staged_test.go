@@ -16,7 +16,7 @@ type stagedTestStore struct {
 	staged map[string]string
 }
 
-func (s *stagedTestStore) PromoteStagedBatch(keys []string) ([]digestmaps.DigestSymbol, error) {
+func (s *stagedTestStore) PromoteStaged(keys []string) ([]digestmaps.DigestSymbol, error) {
 	var added []digestmaps.DigestSymbol
 	for _, k := range keys {
 		val, ok := s.staged[k]

@@ -102,17 +102,17 @@ func (b *fileSpillBackend) ZeroCopyPromote() bool { return false }
 
 func (b *fileSpillBackend) Close() error { return nil }
 
-// kvSpillBackend stores spilled staging chunks directly inside KVChunkStore's staging
-// namespace, enabling single-write persistence and zero-copy metadata-only promotion.
-type kvSpillBackend struct {
-	store stagedChunkStore
+// zeroCopySpillBackend stores spilled staging chunks directly inside PersistentChunkStore's
+// on-disk staging namespace, enabling single-write persistence and zero-copy promotion.
+type zeroCopySpillBackend struct {
+	store zeroCopyChunkStore
 }
 
-func newKVSpillBackend(store stagedChunkStore) *kvSpillBackend {
-	return &kvSpillBackend{store: store}
+func newZeroCopySpillBackend(store zeroCopyChunkStore) *zeroCopySpillBackend {
+	return &zeroCopySpillBackend{store: store}
 }
 
-func (b *kvSpillBackend) WriteBatch(chunks []spillChunk) error {
+func (b *zeroCopySpillBackend) WriteBatch(chunks []spillChunk) error {
 	pbChunks := make([]*blobdhtpb.Chunk, 0, len(chunks))
 	for _, c := range chunks {
 		d := c.digest
@@ -124,17 +124,17 @@ func (b *kvSpillBackend) WriteBatch(chunks []spillChunk) error {
 	return b.store.StageChunks(pbChunks...)
 }
 
-func (b *kvSpillBackend) Read(digest digestmaps.Digest) ([]byte, bool, error) {
+func (b *zeroCopySpillBackend) Read(digest digestmaps.Digest) ([]byte, bool, error) {
 	return b.store.GetStagedChunk(digest)
 }
 
-func (b *kvSpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
+func (b *zeroCopySpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
 	return b.store.DeleteStagedChunks(digests)
 }
 
-func (b *kvSpillBackend) ZeroCopyPromote() bool { return true }
+func (b *zeroCopySpillBackend) ZeroCopyPromote() bool { return true }
 
-func (b *kvSpillBackend) Close() error { return nil }
+func (b *zeroCopySpillBackend) Close() error { return nil }
 
 // StagingConfig configures the local uncommitted chunk staging buffer.
 // When SpillBackend and Dir are empty, staging is strictly RAM-only capped at MaxMemBytes.
@@ -791,8 +791,8 @@ type promotionPopResult struct {
 // TakeForPromotion atomically pops all non-expired staged entries matching digests.
 // Resident RAM chunks (and file-spilled chunks) are returned in ramChunks for batch commit.
 // When the spill backend supports ZeroCopyPromote, spilled chunks are promoted in place via
-// promoteKV under activeSpill protection without re-reading or rewriting payload bytes.
-func (sc *stagingCache) TakeForPromotion(digests []digestmaps.Digest, promoteKV func([]digestmaps.Digest) error) ([]*blobdhtpb.Chunk, int, error) {
+// zeroCopyPromoteFn under activeSpill protection without re-reading or rewriting payload bytes.
+func (sc *stagingCache) TakeForPromotion(digests []digestmaps.Digest, zeroCopyPromoteFn func([]digestmaps.Digest) error) ([]*blobdhtpb.Chunk, int, error) {
 	pop := sc.popForPromotion(digests)
 	if len(pop.expiredDisk) > 0 {
 		sc.deleteSpilled(pop.expiredDisk)
@@ -803,11 +803,11 @@ func (sc *stagingCache) TakeForPromotion(digests []digestmaps.Digest, promoteKV 
 	defer sc.finishActiveSpill(pop.diskCh, pop.diskDigests...)
 
 	if pop.zeroCopy {
-		if promoteKV == nil {
+		if zeroCopyPromoteFn == nil {
 			delErr := pop.spillBackend.DeleteBatch(pop.diskDigests)
 			return pop.ramChunks, 0, errors.Join(errors.New("blobdht: zero-copy promote callback is required"), delErr)
 		}
-		if err := promoteKV(pop.diskDigests); err != nil {
+		if err := zeroCopyPromoteFn(pop.diskDigests); err != nil {
 			delErr := pop.spillBackend.DeleteBatch(pop.diskDigests)
 			return pop.ramChunks, 0, errors.Join(err, delErr)
 		}

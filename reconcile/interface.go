@@ -59,8 +59,8 @@ type Store[T any] interface {
 }
 
 // UnwrappableStore is optionally implemented by reconcile.Store wrappers so callers
-// can inspect capabilities of the wrapped ReverseIndexStore (such as digestmaps.StagedKeyStore)
-// without coupling to a concrete protocol wrapper type.
+// can inspect capabilities of the wrapped ReverseIndexStore (such as
+// digestmaps.ZeroCopyStagedStore) without coupling to a concrete protocol wrapper type.
 type UnwrappableStore[T any] interface {
 	Store[T]
 	Unwrap() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]

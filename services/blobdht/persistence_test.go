@@ -162,7 +162,7 @@ func TestPersistence_MultiNodePebbleV2_DiskSpillStaging_AndRestart(t *testing.T)
 		clients[i].Stop()
 	}
 
-	// Verify zero leaked .stage files and zero leaked KV staging/ keys remain after Close().
+	// Verify zero leaked .stage files and zero leaked on-disk staging/ leases remain after Close().
 	for i := range numNodes {
 		err := filepath.Walk(dataDirs[i], func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
@@ -185,7 +185,7 @@ func TestPersistence_MultiNodePebbleV2_DiskSpillStaging_AndRestart(t *testing.T)
 			stagingKeys++
 			return nil
 		}))
-		assert.Equal(t, 0, stagingKeys, "node %d leaked KV staging/ keys after Close()", i)
+		assert.Equal(t, 0, stagingKeys, "node %d leaked on-disk staging/ keys after Close()", i)
 		require.NoError(t, eng.Close())
 	}
 

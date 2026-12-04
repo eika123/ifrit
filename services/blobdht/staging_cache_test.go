@@ -332,7 +332,7 @@ func TestStagingCache_ConcurrentPutGetTake_LockFreeSpill(t *testing.T) {
 	wg.Wait()
 }
 
-func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
+func TestStagingCache_ZeroCopySpill_PromoteAndExpiry(t *testing.T) {
 	// Memory-backed chunk stores wrapped in any reconcile protocol must signal false.
 	memWrapped, err := wrapReconcileStore[*blobdhtpb.Chunk](newMemChunkStore(), "")
 	require.NoError(t, err)
@@ -348,16 +348,16 @@ func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { assert.NoError(t, eng.Close()) }()
 
-			kvChunks, err := NewKVChunkStore(KVChunkStoreConfig{
+			chunkStore, err := NewPersistentChunkStore(PersistentChunkStoreConfig{
 				Engine:             eng,
 				Namespace:          "chunks",
 				SyncMode:           digestmaps.SyncNever,
 				CloseEngineOnClose: false,
 			})
 			require.NoError(t, err)
-			defer func() { assert.NoError(t, kvChunks.Close()) }()
+			defer func() { assert.NoError(t, chunkStore.Close()) }()
 
-			chunksStore, err := wrapReconcileStore[*blobdhtpb.Chunk](kvChunks, strategy)
+			chunksStore, err := wrapReconcileStore[*blobdhtpb.Chunk](chunkStore, strategy)
 			require.NoError(t, err)
 			assert.True(t, reconcile.SupportsStagedPromotion[digestmaps.Digest](chunksStore))
 
@@ -367,7 +367,7 @@ func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
 				MaxMemBytes:  256,
 				MaxDiskBytes: 64 * 1024,
 				TTL:          10 * time.Second,
-				SpillBackend: newKVSpillBackend(kvChunks),
+				SpillBackend: newZeroCopySpillBackend(chunkStore),
 			})
 			require.NoError(t, err)
 			defer func() { assert.NoError(t, sc.Close()) }()
@@ -400,9 +400,9 @@ func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
 				return n
 			}
 			assert.Equal(t, 0, scanCount("chunks/staging/"))
-			assert.Equal(t, 0, scanCount("chunks/digests/"))
+			assert.Equal(t, 0, scanCount("chunks/symbols/"))
 
-			// 2. Stage 3x200B chunks: first two spill to KV, third remains resident in RAM.
+			// 2. Stage 3x200B chunks: first two spill to disk, third remains resident in RAM.
 			c0 := bytes.Repeat([]byte{0x10}, 200)
 			c1 := bytes.Repeat([]byte{0x20}, 200)
 			c2 := bytes.Repeat([]byte{0x30}, 200)
@@ -415,17 +415,17 @@ func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
 			assert.Equal(t, int64(200), sc.UsedMemBytes())
 			assert.Equal(t, 2, scanCount("chunks/staging/"))
 			assert.Equal(t, 0, chunksStore.Size())
-			assert.False(t, kvChunks.HasChunk(d0))
-			assert.False(t, kvChunks.HasChunk(d1))
-			assert.False(t, kvChunks.HasChunk(d2))
+			assert.False(t, chunkStore.HasChunk(d0))
+			assert.False(t, chunkStore.HasChunk(d1))
+			assert.False(t, chunkStore.HasChunk(d2))
 
-			// 3. Zero-copy promote KV-spilled chunks and batch-insert RAM chunks through reconcile.Store.
-			ramChunks, kvPromoted, err := sc.TakeForPromotion([]digestmaps.Digest{d0, d1, d2}, func(kvDigests []digestmaps.Digest) error {
-				_, applyErr := reconcile.PromoteStaged(chunksStore, kvDigests)
+			// 3. Zero-copy promote disk-spilled chunks and batch-insert RAM chunks through reconcile.Store.
+			ramChunks, zeroCopyPromoted, err := sc.TakeForPromotion([]digestmaps.Digest{d0, d1, d2}, func(spilledDigests []digestmaps.Digest) error {
+				_, applyErr := reconcile.PromoteStaged(chunksStore, spilledDigests)
 				return applyErr
 			})
 			require.NoError(t, err)
-			assert.Equal(t, 2, kvPromoted)
+			assert.Equal(t, 2, zeroCopyPromoted)
 			require.Len(t, ramChunks, 1)
 			assert.Equal(t, int64(0), sc.UsedBytes())
 			assert.Equal(t, 0, sc.Len())
@@ -438,8 +438,8 @@ func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
 			assert.Equal(t, 0, scanCount("chunks/staging/"))
 
 			for digest, want := range map[digestmaps.Digest][]byte{d0: c0, d1: c1, d2: c2} {
-				assert.True(t, kvChunks.HasChunk(digest))
-				got, found, err := kvChunks.GetChunk(digest)
+				assert.True(t, chunkStore.HasChunk(digest))
+				got, found, err := chunkStore.GetChunk(digest)
 				require.NoError(t, err)
 				require.True(t, found)
 				assert.Equal(t, want, got)

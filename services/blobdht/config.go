@@ -85,9 +85,9 @@ type BFTPolicy struct {
 	MaxPartitionLossProb float64
 }
 
-// EngineFactory opens a digestmaps.KVEngine at dir with the requested value-separation threshold.
-// Used as the strategy hook to swap Pebble v2 for another embedded KV engine (e.g., for benchmarks).
-type EngineFactory func(dir string, valueSepMinSize int) (digestmaps.KVEngine, error)
+// EngineFactory opens a digestmaps.PersistenceEngine at dir with the requested value-separation threshold.
+// Used as the strategy hook to swap Pebble v2 for another embedded engine (e.g., for benchmarks).
+type EngineFactory func(dir string, valueSepMinSize int) (digestmaps.PersistenceEngine, error)
 
 // Config configures a BlobDHT Service opened via Open.
 type Config struct {
@@ -373,7 +373,7 @@ func WithStagingSpill(dir string, maxDiskBytes int64) Option {
 }
 
 // WithStagingMaxDiskBytes configures the disk spill budget (default: 2 GiB) for
-// persistent KVChunkStore staging when WithDataDir is enabled.
+// PersistentChunkStore zero-copy disk staging when WithDataDir is enabled.
 func WithStagingMaxDiskBytes(maxDiskBytes int64) Option {
 	return func(c *Config) {
 		c.StagingMaxDiskBytes = maxDiskBytes
@@ -381,7 +381,7 @@ func WithStagingMaxDiskBytes(maxDiskBytes int64) Option {
 }
 
 // WithDataDir enables persistent Pebble v2 (or EngineFactory) storage under dir
-// for chunks and manifests (with KV-backed single-write staging).
+// for chunks and manifests (with zero-copy on-disk chunk staging).
 func WithDataDir(dir string) Option {
 	return func(c *Config) { c.DataDir = dir }
 }
@@ -406,7 +406,7 @@ func WithManifestStore(store ManifestStore) Option {
 	return func(c *Config) { c.ManifestStore = store }
 }
 
-// WithEngineFactory overrides the default Pebble v2 KVEngine factory used when DataDir is set.
+// WithEngineFactory overrides the default Pebble v2 PersistenceEngine factory used when DataDir is set.
 func WithEngineFactory(fn EngineFactory) Option {
 	return func(c *Config) { c.EngineFactory = fn }
 }

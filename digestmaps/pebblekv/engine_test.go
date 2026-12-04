@@ -210,17 +210,17 @@ func TestEngine_LargeBlobValueSeparationAndCompact(t *testing.T) {
 	}
 }
 
-func TestKVStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
+func TestPersistentStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
 	dir := t.TempDir()
 	eng, err := pebblekv.Open(pebblekv.Config{Dir: dir})
 	require.NoError(t, err)
 
 	hasher := digestmaps.MustDefaultHasher[string]()
 	namespaces := []string{"certs", "notes", "accs", "services", "service_accs"}
-	stores := make(map[string]*digestmaps.KVStore[string], len(namespaces))
+	stores := make(map[string]*digestmaps.PersistentStore[string], len(namespaces))
 
 	for _, ns := range namespaces {
-		s, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[string]{
+		s, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[string]{
 			Engine:             eng,
 			Namespace:          ns,
 			Hasher:             hasher,
@@ -250,7 +250,7 @@ func TestKVStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
 	assert.False(t, added)
 	assert.Equal(t, 5, stores["certs"].Size())
 
-	// Delete (CRUD test on KVStore)
+	// Delete (CRUD test on PersistentStore)
 	removed, err := stores["certs"].RemoveByDigest(d0)
 	require.NoError(t, err)
 	assert.True(t, removed)
@@ -288,7 +288,7 @@ func TestKVStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
 	defer func() { assert.NoError(t, eng2.Close()) }()
 
 	for _, ns := range namespaces {
-		s, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[string]{
+		s, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[string]{
 			Engine:             eng2,
 			Namespace:          ns,
 			Hasher:             hasher,
@@ -297,7 +297,7 @@ func TestKVStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
 			CloseEngineOnClose: false,
 		})
 		require.NoError(t, err)
-		defer func(st *digestmaps.KVStore[string]) { assert.NoError(t, st.Close()) }(s)
+		defer func(st *digestmaps.PersistentStore[string]) { assert.NoError(t, st.Close()) }(s)
 
 		expectedCount := 5
 		if ns == "certs" {
@@ -314,35 +314,36 @@ func TestKVStore_FullCRUD_Reopen_AndSharedNamespaceIsolation(t *testing.T) {
 	}
 }
 
-func TestUniqueKeyedKVStore_AtomicPersistenceAndReopen(t *testing.T) {
+func openTestStagedPersistentStore(t *testing.T, engine digestmaps.PersistenceEngine) *digestmaps.StagedPersistentStore[[32]byte, keyedItem] {
+	t.Helper()
+	s, err := digestmaps.NewStagedPersistentStore(digestmaps.StagedPersistentStoreConfig[[32]byte, keyedItem]{
+		Engine:              engine,
+		Namespace:           "chunks",
+		Hasher:              keyedItemHasher,
+		Codec:               keyedItemCodec{},
+		FullDigestExtractor: func(it keyedItem) [32]byte { return it.Key },
+		EncodeFullDigest:    func(d [32]byte) []byte { return d[:] },
+		DecodeFullDigest: func(b []byte) ([32]byte, error) {
+			var k [32]byte
+			if len(b) != 32 {
+				return k, fmt.Errorf("invalid full digest length %d", len(b))
+			}
+			copy(k[:], b)
+			return k, nil
+		},
+		SyncMode:           digestmaps.SyncNever,
+		CloseEngineOnClose: false,
+	})
+	require.NoError(t, err)
+	return s
+}
+
+func TestStagedPersistentStore_AtomicPersistenceAndReopen(t *testing.T) {
 	dir := t.TempDir()
 	eng, err := pebblekv.Open(pebblekv.Config{Dir: dir})
 	require.NoError(t, err)
 
-	makeStore := func(engine digestmaps.KVEngine) *digestmaps.UniqueKeyedKVStore[[32]byte, keyedItem] {
-		s, err := digestmaps.NewUniqueKeyedKVStore(digestmaps.UniqueKeyedKVStoreConfig[[32]byte, keyedItem]{
-			Engine:       engine,
-			Namespace:    "chunks",
-			Hasher:       keyedItemHasher,
-			KeyExtractor: func(it keyedItem) [32]byte { return it.Key },
-			KeyEncode:    func(k [32]byte) []byte { return k[:] },
-			KeyDecode: func(b []byte) ([32]byte, error) {
-				var k [32]byte
-				if len(b) != 32 {
-					return k, fmt.Errorf("invalid key length %d", len(b))
-				}
-				copy(k[:], b)
-				return k, nil
-			},
-			Codec:              keyedItemCodec{},
-			SyncMode:           digestmaps.SyncNever,
-			CloseEngineOnClose: false,
-		})
-		require.NoError(t, err)
-		return s
-	}
-
-	s1 := makeStore(eng)
+	s1 := openTestStagedPersistentStore(t, eng)
 	items := make([]keyedItem, 10)
 	for i := range items {
 		data := []byte(fmt.Sprintf("chunk-payload-%03d-%s", i, bytes.Repeat([]byte("A"), 8192)))
@@ -354,80 +355,57 @@ func TestUniqueKeyedKVStore_AtomicPersistenceAndReopen(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, added)
 		assert.True(t, s1.ContainsDigest(d))
-		assert.True(t, s1.ContainsKey(items[i].Key))
+		assert.True(t, s1.ContainsFullDigest(items[i].Key))
 	}
 
-	// Remove one item by digest and verify both primary & secondary index removed
+	// Remove one item by DigestSymbol and verify both symbol and full-digest indexes are removed
 	dDel := keyedItemHasher(items[3])
 	removed, err := s1.RemoveByDigest(dDel)
 	require.NoError(t, err)
 	assert.True(t, removed)
 	assert.False(t, s1.ContainsDigest(dDel))
-	assert.False(t, s1.ContainsKey(items[3].Key))
-	_, ok, err := s1.GetByKey(items[3].Key)
+	assert.False(t, s1.ContainsFullDigest(items[3].Key))
+	_, ok, err := s1.GetByFullDigest(items[3].Key)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
 	require.NoError(t, s1.Close())
 	require.NoError(t, eng.Close())
 
-	// Reopen and verify O(1) lookup by both digest and full 32B key
+	// Reopen and verify O(1) lookup by both symbol and full 32B cryptographic digest
 	eng2, err := pebblekv.Open(pebblekv.Config{Dir: dir})
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, eng2.Close()) }()
 
-	s2 := makeStore(eng2)
+	s2 := openTestStagedPersistentStore(t, eng2)
 	defer func() { assert.NoError(t, s2.Close()) }()
 
 	assert.Equal(t, 9, s2.Size())
-	assert.False(t, s2.ContainsKey(items[3].Key))
+	assert.False(t, s2.ContainsFullDigest(items[3].Key))
 
 	for i, it := range items {
 		if i == 3 {
 			continue
 		}
-		assert.True(t, s2.ContainsKey(it.Key))
-		got, found, err := s2.GetByKey(it.Key)
+		assert.True(t, s2.ContainsFullDigest(it.Key))
+		got, found, err := s2.GetByFullDigest(it.Key)
 		require.NoError(t, err)
 		require.True(t, found)
 		assert.Equal(t, it.Data, got.Data)
 	}
 }
 
-func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
+func TestStagedPersistentStore_ZeroCopyPromoteAndCrashSweep(t *testing.T) {
 	dir := t.TempDir()
 	eng, err := pebblekv.Open(pebblekv.Config{Dir: dir})
 	require.NoError(t, err)
-
-	makeStore := func(engine digestmaps.KVEngine) *digestmaps.UniqueKeyedKVStore[[32]byte, keyedItem] {
-		s, err := digestmaps.NewUniqueKeyedKVStore(digestmaps.UniqueKeyedKVStoreConfig[[32]byte, keyedItem]{
-			Engine:       engine,
-			Namespace:    "chunks",
-			Hasher:       keyedItemHasher,
-			KeyExtractor: func(it keyedItem) [32]byte { return it.Key },
-			KeyEncode:    func(k [32]byte) []byte { return k[:] },
-			KeyDecode: func(b []byte) ([32]byte, error) {
-				var k [32]byte
-				if len(b) != 32 {
-					return k, fmt.Errorf("invalid key length %d", len(b))
-				}
-				copy(k[:], b)
-				return k, nil
-			},
-			Codec:              keyedItemCodec{},
-			SyncMode:           digestmaps.SyncNever,
-			CloseEngineOnClose: false,
-		})
-		require.NoError(t, err)
-		return s
-	}
 
 	makeItem := func(tag string) keyedItem {
 		data := []byte(fmt.Sprintf("%s-%s", tag, bytes.Repeat([]byte("Z"), 2048)))
 		return keyedItem{Key: sha256.Sum256(data), Data: data}
 	}
 
-	s1 := makeStore(eng)
+	s1 := openTestStagedPersistentStore(t, eng)
 	staged := []keyedItem{
 		makeItem("stage-0"),
 		makeItem("stage-1"),
@@ -441,8 +419,8 @@ func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
 	assert.Equal(t, 0, s1.Size())
 	assert.Equal(t, digestmaps.DigestSymbol(0), s1.Fingerprint())
 	for _, it := range staged {
-		assert.False(t, s1.ContainsKey(it.Key))
-		_, committed, err := s1.GetByKey(it.Key)
+		assert.False(t, s1.ContainsFullDigest(it.Key))
+		_, committed, err := s1.GetByFullDigest(it.Key)
 		require.NoError(t, err)
 		assert.False(t, committed)
 
@@ -459,7 +437,7 @@ func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
 	require.True(t, added)
 
 	// Zero-copy promote staged[0] and staged[1] into committed storage.
-	promotedSyms, err := s1.PromoteStagedBatch([][32]byte{staged[0].Key, staged[1].Key})
+	promotedSyms, err := s1.PromoteStaged([][32]byte{staged[0].Key, staged[1].Key})
 	require.NoError(t, err)
 	require.Len(t, promotedSyms, 2)
 	assert.Equal(t, 3, s1.Size())
@@ -481,18 +459,18 @@ func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
 		assert.False(t, stillStaged)
 	}
 	for _, it := range []keyedItem{baseItem, staged[0], staged[1]} {
-		got, found, err := s1.GetByKey(it.Key)
+		got, found, err := s1.GetByFullDigest(it.Key)
 		require.NoError(t, err)
 		require.True(t, found)
 		assert.Equal(t, it.Data, got.Data)
 	}
 
-	// Deleting staged[2] and an already-promoted key must remove staged[2] without touching staged[0].
-	require.NoError(t, s1.DeleteStagedBatch([][32]byte{staged[2].Key, staged[0].Key}))
+	// Deleting staged[2] and an already-promoted full digest must remove staged[2] without touching staged[0].
+	require.NoError(t, s1.DeleteStaged([][32]byte{staged[2].Key, staged[0].Key}))
 	_, stillStaged2, err := s1.GetStaged(staged[2].Key)
 	require.NoError(t, err)
 	assert.False(t, stillStaged2)
-	got0, found0, err := s1.GetByKey(staged[0].Key)
+	got0, found0, err := s1.GetByFullDigest(staged[0].Key)
 	require.NoError(t, err)
 	require.True(t, found0)
 	assert.Equal(t, staged[0].Data, got0.Data)
@@ -505,10 +483,10 @@ func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, eng2.Close()) }()
 
-	s2 := makeStore(eng2)
+	s2 := openTestStagedPersistentStore(t, eng2)
 	defer func() { assert.NoError(t, s2.Close()) }()
 
-	// Startup must sweep stale staging/ leases and uncommitted digests/, leaving committed state exact.
+	// Startup must sweep stale staging/ leases and uncommitted symbols/, leaving committed state exact.
 	var stagingKeys int
 	require.NoError(t, eng2.ScanKeys([]byte("chunks/staging/"), func(_ []byte) error {
 		stagingKeys++
@@ -522,14 +500,14 @@ func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
 	assert.Equal(t, expectedFP, s2.Fingerprint())
 
 	for _, it := range []keyedItem{baseItem, staged[0], staged[1]} {
-		got, found, err := s2.GetByKey(it.Key)
+		got, found, err := s2.GetByFullDigest(it.Key)
 		require.NoError(t, err)
 		require.True(t, found)
 		assert.Equal(t, it.Data, got.Data)
 	}
 }
 
-func TestPebbleKVStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
+func TestPebblePersistentStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()
 
@@ -543,7 +521,7 @@ func TestPebbleKVStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 
 	hasher := digestmaps.MustDefaultHasher[string]()
 
-	kvA, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[string]{
+	kvA, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[string]{
 		Engine:    engA,
 		Namespace: "items",
 		Hasher:    hasher,
@@ -553,7 +531,7 @@ func TestPebbleKVStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, kvA.Close()) }()
 
-	kvB, err := digestmaps.NewKVStore(digestmaps.KVStoreConfig[string]{
+	kvB, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[string]{
 		Engine:    engB,
 		Namespace: "items",
 		Hasher:    hasher,
