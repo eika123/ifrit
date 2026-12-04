@@ -31,6 +31,7 @@ When resolving compiler messages (such as `undefined`, `cannot use`, or `wrong n
 * **Trace the Source of Truth:** Before fixing a call site, inspect the actual definition of the struct, interface, or function in its declaring package to understand the refactoring intent.
 * **Modern Error Wrapping:** Always wrap errors to preserve context using `fmt.Errorf("context: %w", err)` instead of returning generic text errors.
 * **Immediate Defer for Resources:** If a fix requires opening a resource (files, rows, channels), enforce immediate leak prevention using `defer resource.Close()` right after the error check.
+* **Readability-First Locking & Symmetric Ownership:** When non-critical work is cheap and performance is not critical, prefer a single `mu.Lock(); defer mu.Unlock()` over premature lock splitting. When expensive I/O must run lock-free, isolate critical sections in small helpers starting with `mu.Lock(); defer mu.Unlock()` (or `RLock`/`defer RUnlock`) that return a plan struct to an unlocked orchestrator—never delegate `Unlock()` to a callee or scatter manual `Unlock()` calls across early returns.
 * **Keep Changes Localized but Complete:** Ensure that fixing a signature in one package completes the entire chain of dependency for that specific type change across the workspace.
 
 ## 3. Do not mutate git history
@@ -42,6 +43,9 @@ verification protocol in point ## 5. below.
 
 You write readable code with descriptive variable names and informative comments that explain why things are done.
 If necessary, explain what is done. The code should always be self-explaining for how things are done.
+* Use self-documenting names everywhere—variable names, protocol names, file names, and persistent KV key prefixes (`"digests/"`, `"keys/"`, `"staging/"`, `"meta/"`) rather than cryptic single-letter abbreviations (`"d/"`, `"k/"`).
+* Expose lightweight function seams (e.g., `openStream`) on stream/transport helpers so retry, timeout, and pool teardown paths can be covered with fast deterministic unit tests alongside integration tests.
+* Before finishing a refactor, check adjacent methods for duplicated cleanup or sweep loops and extract one shared helper.
 
 After implementing a piece of code, provide a commit message that details what was done in typically 10-20 lines, prefering short messages with good overall information.
 The commit message must always provide two items:
