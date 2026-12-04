@@ -77,6 +77,11 @@ func NewEngine[T any](
 	}, nil
 }
 
+// Store returns the underlying ReverseIndexStore bound to this reconciliation engine.
+func (e *Engine[T]) Store() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
+	return e.store
+}
+
 type frameStream interface {
 	Context() context.Context
 	Send(*reconpb.Frame) error

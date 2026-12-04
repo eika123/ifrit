@@ -3,9 +3,12 @@ package blobdht
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/eika123/ifrit/digestmaps"
+	"github.com/eika123/ifrit/reconcile/naive"
+	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
 	"github.com/eika123/ifrit/services"
 	"github.com/spf13/viper"
 )
@@ -103,13 +106,14 @@ type Config struct {
 	StagingTTL                    time.Duration
 	RPCTimeout                    time.Duration
 
-	// Persistent storage configuration (empty DataDir defaults to in-memory stores).
-	DataDir          string
-	ChunkSyncMode    digestmaps.SyncMode
-	ManifestSyncMode digestmaps.SyncMode
-	ChunkStore       ChunkStore
-	ManifestStore    ManifestStore
-	EngineFactory    EngineFactory
+	// Persistent storage & reconciliation configuration (empty DataDir defaults to in-memory stores).
+	DataDir                string
+	ChunkSyncMode          digestmaps.SyncMode
+	ManifestSyncMode       digestmaps.SyncMode
+	ReconciliationStrategy string
+	ChunkStore             ChunkStore
+	ManifestStore          ManifestStore
+	EngineFactory          EngineFactory
 
 	DataPlane       services.DataPlaneConfig
 	hasDataPlaneCfg bool
@@ -221,7 +225,21 @@ func LoadConfigFromFile(path string) (Config, error) {
 		}
 		cfg.ManifestSyncMode = mode
 	}
+	if v.IsSet("reconciliation_strategy") {
+		cfg.ReconciliationStrategy = v.GetString("reconciliation_strategy")
+	}
 	return cfg, nil
+}
+
+func parseReconciliationStrategy(raw string) (useNaive bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "ratelessiblt", "riblt", ratelessIBLT.ProtocolName:
+		return false, nil
+	case "naive", naive.ProtocolName:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: unknown reconciliation_strategy %q", ErrInvalidConfig, raw)
+	}
 }
 
 func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
@@ -257,6 +275,9 @@ func (c *Config) applyDefaultsAndValidate() (minN int, sampleK int, err error) {
 	}
 	if c.RPCTimeout <= 0 {
 		c.RPCTimeout = DefaultRPCTimeout
+	}
+	if _, err := parseReconciliationStrategy(c.ReconciliationStrategy); err != nil {
+		return 0, 0, err
 	}
 	if c.hasDataPlaneCfg && c.SharedDataPlane != nil {
 		return 0, 0, services.ErrConflictingDataPlaneOptions
@@ -388,6 +409,12 @@ func WithManifestStore(store ManifestStore) Option {
 // WithEngineFactory overrides the default Pebble v2 KVEngine factory used when DataDir is set.
 func WithEngineFactory(fn EngineFactory) Option {
 	return func(c *Config) { c.EngineFactory = fn }
+}
+
+// WithReconciliationStrategy selects the set-reconciliation protocol used for manifests
+// and partition chunk stores ("riblt/1" / "ratelessiblt" default, or "naive/1" / "naive").
+func WithReconciliationStrategy(strategy string) Option {
+	return func(c *Config) { c.ReconciliationStrategy = strategy }
 }
 
 func WithRPCTimeout(d time.Duration) Option {

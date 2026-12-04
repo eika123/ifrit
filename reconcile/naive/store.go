@@ -32,6 +32,12 @@ func (s *ReconcilableStore[T]) Negotiator() reconcile.Negotiator {
 	return NewNegotiator()
 }
 
+// Unwrap returns the underlying ReverseIndexStore wrapped by ReconcilableStore,
+// satisfying reconcile.UnwrappableStore.
+func (s *ReconcilableStore[T]) Unwrap() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
+	return s.ReverseIndexStore
+}
+
 // Copy returns an independent clone wrapped in a naive ReconcilableStore if the underlying store is cloneable.
 func (s *ReconcilableStore[T]) Copy() (digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], error) {
 	cloneable, ok := s.ReverseIndexStore.(digestmaps.CloneableStore[T, digestmaps.DigestSymbol])

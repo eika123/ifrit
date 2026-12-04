@@ -82,19 +82,19 @@ func (m *mockStagedStringStore) PromoteStagedBatch(keys []string) ([]digestmaps.
 }
 
 func TestPromoteStaged_SuccessAndErrors(t *testing.T) {
-	// 1. Nil store returns an explicit error.
-	_, err := PromoteStaged[string, string](nil, []string{"k1"})
-	require.Error(t, err)
-
-	// 2. Store without stagedBatchPromoter returns an explicit error.
+	// 1. Unsupported base store signals false and rejects promotion.
 	plainBase, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 	plainStore, err := WrapStore(plainBase, 64)
 	require.NoError(t, err)
-	_, err = PromoteStaged(plainStore, []string{"k1"})
+	assert.False(t, reconcile.SupportsStagedPromotion[string](plainStore))
+	assert.Equal(t, plainBase, plainStore.Unwrap())
+	_, err = plainStore.RunStagedPromotion(nil)
+	require.Error(t, err)
+	_, err = reconcile.PromoteStaged(plainStore, []string{"k1"})
 	require.Error(t, err)
 
-	// 3. Staged promotion updates both underlying store and incremental RIBLT sketch atomically.
+	// 2. Staged promotion via reconcile coordinates lock and updates incremental RIBLT sketch atomically.
 	base, err := digestmaps.NewDigestSet(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 	stagedBase := &mockStagedStringStore{
@@ -103,8 +103,10 @@ func TestPromoteStaged_SuccessAndErrors(t *testing.T) {
 	}
 	store, err := WrapStore(stagedBase, 64)
 	require.NoError(t, err)
+	assert.True(t, reconcile.SupportsStagedPromotion[string](store))
+	assert.Equal(t, stagedBase, store.Unwrap())
 
-	syms, err := PromoteStaged(store, []string{"k1", "k2", "missing"})
+	syms, err := reconcile.PromoteStaged(store, []string{"k1", "k2", "missing"})
 	require.NoError(t, err)
 	require.Len(t, syms, 2)
 	assert.Equal(t, 2, store.Size())

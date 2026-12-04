@@ -12,6 +12,8 @@ import (
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/digestmaps/pebblekv"
+	"github.com/eika123/ifrit/reconcile"
+	"github.com/eika123/ifrit/reconcile/naive"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
 	"github.com/eika123/ifrit/services"
 	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
@@ -55,12 +57,12 @@ type Service struct {
 
 	manifests      ManifestStore
 	ownsManifests  bool
-	manifestsStore *ratelessIBLT.ReconcilableStore[*blobdhtpb.Manifest]
+	manifestsStore reconcile.Store[*blobdhtpb.Manifest]
 	manifestPutMu  sync.Mutex
 
 	chunks      ChunkStore
 	ownsChunks  bool
-	chunksStore *ratelessIBLT.ReconcilableStore[*blobdhtpb.Chunk]
+	chunksStore reconcile.Store[*blobdhtpb.Chunk]
 	staging     *stagingCache
 
 	ctx       context.Context
@@ -218,12 +220,12 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		closeStores()
 	}
 
-	manifestsStore, err := ratelessIBLT.WrapStore(manifests)
+	manifestsStore, err := wrapReconcileStore(manifests, cfg.ReconciliationStrategy)
 	if err != nil {
 		closeLocalState()
 		return nil, fmt.Errorf("blobdht: wrap manifests store: %w", err)
 	}
-	chunksStore, err := ratelessIBLT.WrapStore(chunks)
+	chunksStore, err := wrapReconcileStore(chunks, cfg.ReconciliationStrategy)
 	if err != nil {
 		closeLocalState()
 		return nil, fmt.Errorf("blobdht: wrap chunks store: %w", err)
@@ -504,10 +506,21 @@ func (s *Service) promoteManifestChunks(m *blobdhtpb.Manifest) int {
 	return int(s.promoteDigests(m.GetChunkDigests()))
 }
 
+func wrapReconcileStore[T any](base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol], strategy string) (reconcile.Store[T], error) {
+	useNaive, err := parseReconciliationStrategy(strategy)
+	if err != nil {
+		return nil, err
+	}
+	if useNaive {
+		return naive.WrapStore(base), nil
+	}
+	return ratelessIBLT.WrapStore(base)
+}
+
 // promoteDigests promotes the specified digests from local staging into the committed
 // partition store (invoked by the fast-path CommitChunks RPC and manifest applier).
 // Resident RAM chunks commit in one InsertBatch call; KV-spilled chunks promote via a
-// single metadata-only PromoteStaged batch with zero payload reads or rewrites.
+// single metadata-only reconcile.PromoteStaged batch with zero payload reads or rewrites.
 func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 	eligible := make([]digestmaps.Digest, 0, len(rawDigests))
 	for _, raw := range rawDigests {
@@ -523,9 +536,9 @@ func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
 
 	var kvAdded int
 	var promoteKV func([]digestmaps.Digest) error
-	if _, ok := s.chunks.(stagedChunkStore); ok {
+	if reconcile.SupportsStagedPromotion[digestmaps.Digest](s.chunksStore) {
 		promoteKV = func(kvDigests []digestmaps.Digest) error {
-			syms, err := ratelessIBLT.PromoteStaged(s.chunksStore, kvDigests)
+			syms, err := reconcile.PromoteStaged(s.chunksStore, kvDigests)
 			if err != nil {
 				return err
 			}

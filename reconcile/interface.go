@@ -58,6 +58,23 @@ type Store[T any] interface {
 	Negotiator() Negotiator
 }
 
+// UnwrappableStore is optionally implemented by reconcile.Store wrappers so callers
+// can inspect capabilities of the wrapped ReverseIndexStore (such as digestmaps.StagedKeyStore)
+// without coupling to a concrete protocol wrapper type.
+type UnwrappableStore[T any] interface {
+	Store[T]
+	Unwrap() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]
+}
+
+// StagedPromotionCoordinator is optionally implemented by reconcile.Store wrappers that
+// maintain auxiliary protocol state alongside a wrapped ReverseIndexStore (such as a
+// ratelessIBLT sketch) and must hold their write lock and merge newly promoted
+// DigestSymbols atomically during staged promotion.
+type StagedPromotionCoordinator[T any] interface {
+	Store[T]
+	RunStagedPromotion(fn func(base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) ([]digestmaps.DigestSymbol, error)) ([]digestmaps.DigestSymbol, error)
+}
+
 // StoreReconciler reconciles a single store with a remote peer at addr and handles
 // inbound reconciliation streams for that store on a Mux.
 type StoreReconciler interface {

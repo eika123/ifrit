@@ -102,34 +102,25 @@ func (s *Store[T, S]) InsertBatch(elems ...T) (int, error) {
 	return addedCount, nil
 }
 
-type stagedBatchPromoter[K comparable, S digestmaps.Symbol[S]] interface {
-	PromoteStagedBatch(keys []K) ([]S, error)
+// Unwrap returns the underlying ReverseIndexStore wrapped by Store, implementing
+// reconcile.UnwrappableStore when S is digestmaps.DigestSymbol.
+func (s *Store[T, S]) Unwrap() digestmaps.ReverseIndexStore[T, S] {
+	return s.ReverseIndexStore
 }
 
-// PromoteStaged atomically promotes previously staged keys in s's underlying store under
-// s's write lock and adds the newly committed symbols into the incremental RIBLT sketch.
-func PromoteStaged[K comparable, T any](s *ReconcilableStore[T], keys []K) ([]digestmaps.DigestSymbol, error) {
-	if s == nil {
-		return nil, errors.New("ratelessIBLT: nil store")
-	}
-	return PromoteStagedStore(s.Store, keys)
-}
-
-// PromoteStagedStore atomically promotes previously staged keys in the underlying store under
-// s's write lock and adds the newly committed symbols into the incremental RIBLT sketch.
-func PromoteStagedStore[K comparable, T any, S Symbol[S]](s *Store[T, S], keys []K) ([]S, error) {
-	if s == nil {
-		return nil, errors.New("ratelessIBLT: nil store")
-	}
-	promoter, ok := s.ReverseIndexStore.(stagedBatchPromoter[K, S])
-	if !ok {
-		return nil, errors.New("ratelessIBLT: underlying store does not support staged promotion")
+// RunStagedPromotion executes fn under s's write lock and merges each returned symbol into
+// the incremental RIBLT sketch, satisfying reconcile.StagedPromotionCoordinator.
+func (s *Store[T, S]) RunStagedPromotion(
+	fn func(base digestmaps.ReverseIndexStore[T, S]) ([]S, error),
+) ([]S, error) {
+	if fn == nil {
+		return nil, errors.New("ratelessIBLT: staged promotion callback cannot be nil")
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	added, err := promoter.PromoteStagedBatch(keys)
+	added, err := fn(s.ReverseIndexStore)
 	if err != nil {
 		return nil, err
 	}

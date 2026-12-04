@@ -278,12 +278,14 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 
 	// 1. Byzantine chunk corruption: flip bits inside node 1's committed chunks AND clear node 2's
 	// local chunk copy so node 2 MUST fetch remotely across node 0 (honest) & node 1 (corrupted)!
+	mutable1, ok := svcs[1].chunksStore.(digestmaps.MutableReverseIndexStore[*blobdhtpb.Chunk, digestmaps.DigestSymbol])
+	require.True(t, ok)
 	chunks1, err := digestmaps.Collect(svcs[1].chunksStore)
 	require.NoError(t, err)
 	for _, c := range chunks1 {
 		corrupt := append([]byte(nil), c.GetData()...)
 		corrupt[0] ^= 0xFF
-		_, err = svcs[1].chunksStore.Remove(c)
+		_, err = mutable1.Remove(c)
 		require.NoError(t, err)
 		_, _, err = svcs[1].chunksStore.Insert(&blobdhtpb.Chunk{
 			Digest: append([]byte(nil), c.GetDigest()...),
@@ -292,10 +294,12 @@ func TestFault_ByzantineChunkCorruptionAndBFTManifestPhase2LiarFailover(t *testi
 		require.NoError(t, err)
 	}
 
+	mutable2, ok := svcs[2].chunksStore.(digestmaps.MutableReverseIndexStore[*blobdhtpb.Chunk, digestmaps.DigestSymbol])
+	require.True(t, ok)
 	chunks2, err := digestmaps.Collect(svcs[2].chunksStore)
 	require.NoError(t, err)
 	for _, c := range chunks2 {
-		_, err = svcs[2].chunksStore.Remove(c)
+		_, err = mutable2.Remove(c)
 		require.NoError(t, err)
 	}
 
