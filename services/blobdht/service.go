@@ -188,16 +188,26 @@ func Open(host services.Host, serviceID string, opts ...Option) (*Service, error
 		closeManifests()
 	}
 
-	stagingDir := cfg.StagingDir
-	if stagingDir == "" && cfg.DataDir != "" {
-		stagingDir = filepath.Join(cfg.DataDir, serviceID, "staging")
-	}
-	staging, err := newStagingCacheWithConfig(StagingConfig{
+	stagingCfg := StagingConfig{
 		MaxMemBytes:  cfg.StagingMaxBytes,
 		MaxDiskBytes: cfg.StagingMaxDiskBytes,
-		Dir:          stagingDir,
 		TTL:          cfg.StagingTTL,
-	})
+	}
+	if staged, ok := chunks.(stagedChunkStore); ok {
+		stagingCfg.SpillBackend = newKVSpillBackend(staged)
+		legacyDir := cfg.StagingDir
+		if legacyDir == "" && cfg.DataDir != "" {
+			legacyDir = filepath.Join(cfg.DataDir, serviceID, "staging")
+		}
+		if legacyDir != "" {
+			if err := cleanupStaleStageFiles(legacyDir); err != nil {
+				log.Error("blobdht: cleanup legacy staging files failed", "service", serviceID, "dir", legacyDir, "err", err)
+			}
+		}
+	} else {
+		stagingCfg.Dir = cfg.StagingDir
+	}
+	staging, err := newStagingCacheWithConfig(stagingCfg)
 	if err != nil {
 		closeStores()
 		return nil, err
@@ -496,19 +506,46 @@ func (s *Service) promoteManifestChunks(m *blobdhtpb.Manifest) int {
 
 // promoteDigests promotes the specified digests from local staging into the committed
 // partition store (invoked by the fast-path CommitChunks RPC and manifest applier).
+// Resident RAM chunks commit in one InsertBatch call; KV-spilled chunks promote via a
+// single metadata-only PromoteStaged batch with zero payload reads or rewrites.
 func (s *Service) promoteDigests(rawDigests [][]byte) uint32 {
-	var promoted uint32
+	eligible := make([]digestmaps.Digest, 0, len(rawDigests))
 	for _, raw := range rawDigests {
 		d, ok := digestmaps.DigestFromBytes(raw)
 		if !ok || ChunkPartition(d, s.cfg.Partitions) != s.selfPartition {
 			continue
 		}
-		if data, ok := s.staging.Take(d); ok {
-			if err := s.commitChunkLocal(d, data); err != nil {
-				log.Error("blobdht: promote staged chunk failed", "service", s.serviceID, "err", err)
-				continue
+		eligible = append(eligible, d)
+	}
+	if len(eligible) == 0 {
+		return 0
+	}
+
+	var kvAdded int
+	var promoteKV func([]digestmaps.Digest) error
+	if _, ok := s.chunks.(stagedChunkStore); ok {
+		promoteKV = func(kvDigests []digestmaps.Digest) error {
+			syms, err := ratelessIBLT.PromoteStaged(s.chunksStore, kvDigests)
+			if err != nil {
+				return err
 			}
-			promoted++
+			kvAdded = len(syms)
+			return nil
+		}
+	}
+
+	ramChunks, _, kvErr := s.staging.TakeForPromotion(eligible, promoteKV)
+	if kvErr != nil {
+		log.Error("blobdht: zero-copy promote staged chunks failed", "service", s.serviceID, "err", kvErr)
+	}
+
+	promoted := uint32(kvAdded)
+	if len(ramChunks) > 0 {
+		added, err := s.chunksStore.InsertBatch(ramChunks...)
+		if err != nil {
+			log.Error("blobdht: batch promote staged chunks failed", "service", s.serviceID, "count", len(ramChunks), "err", err)
+		} else {
+			promoted += uint32(added)
 		}
 	}
 	return promoted

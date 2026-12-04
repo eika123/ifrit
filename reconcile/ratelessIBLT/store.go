@@ -60,9 +60,31 @@ func (s *Store[T, S]) Insert(elem T) (S, bool, error) {
 	return digest, added, nil
 }
 
+type batchSymbolInserter[T any, S digestmaps.Symbol[S]] interface {
+	InsertBatchSymbols(elems ...T) ([]S, error)
+}
+
+func (s *Store[T, S]) addSymbolsLocked(syms []S) {
+	if len(s.sketch) == 0 {
+		return
+	}
+	for _, sym := range syms {
+		s.sketch.AddSymbol(sym)
+	}
+}
+
 func (s *Store[T, S]) InsertBatch(elems ...T) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if bi, ok := s.ReverseIndexStore.(batchSymbolInserter[T, S]); ok {
+		added, err := bi.InsertBatchSymbols(elems...)
+		if err != nil {
+			return 0, err
+		}
+		s.addSymbolsLocked(added)
+		return len(added), nil
+	}
 
 	addedCount := 0
 	for _, elem := range elems {
@@ -78,6 +100,41 @@ func (s *Store[T, S]) InsertBatch(elems ...T) (int, error) {
 		}
 	}
 	return addedCount, nil
+}
+
+type stagedBatchPromoter[K comparable, S digestmaps.Symbol[S]] interface {
+	PromoteStagedBatch(keys []K) ([]S, error)
+}
+
+// PromoteStaged atomically promotes previously staged keys in s's underlying store under
+// s's write lock and adds the newly committed symbols into the incremental RIBLT sketch.
+func PromoteStaged[K comparable, T any](s *ReconcilableStore[T], keys []K) ([]digestmaps.DigestSymbol, error) {
+	if s == nil {
+		return nil, errors.New("ratelessIBLT: nil store")
+	}
+	return PromoteStagedStore(s.Store, keys)
+}
+
+// PromoteStagedStore atomically promotes previously staged keys in the underlying store under
+// s's write lock and adds the newly committed symbols into the incremental RIBLT sketch.
+func PromoteStagedStore[K comparable, T any, S Symbol[S]](s *Store[T, S], keys []K) ([]S, error) {
+	if s == nil {
+		return nil, errors.New("ratelessIBLT: nil store")
+	}
+	promoter, ok := s.ReverseIndexStore.(stagedBatchPromoter[K, S])
+	if !ok {
+		return nil, errors.New("ratelessIBLT: underlying store does not support staged promotion")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	added, err := promoter.PromoteStagedBatch(keys)
+	if err != nil {
+		return nil, err
+	}
+	s.addSymbolsLocked(added)
+	return added, nil
 }
 
 // Copy returns an independent deep clone preserving both the underlying set and the RIBLT sketch.
@@ -207,7 +264,7 @@ func NewKeyedReconcilableStore[K comparable, T any](
 	hasher digestmaps.Hasher[digestmaps.Item[K, T], digestmaps.DigestSymbol],
 	sketchSize ...int,
 ) (*KeyedReconcilableStore[K, T], error) {
-	base, err := digestmaps.NewKeyedDigestSet[K, T, digestmaps.DigestSymbol](hasher)
+	base, err := digestmaps.NewKeyedDigestSet(hasher)
 	if err != nil {
 		return nil, err
 	}

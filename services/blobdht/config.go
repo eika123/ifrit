@@ -343,7 +343,7 @@ func WithStaging(maxBytes int64, ttl time.Duration) Option {
 }
 
 // WithStagingSpill enables disk-spilling staging into dir up to maxDiskBytes
-// when RAM staging exceeds StagingMaxBytes.
+// when RAM staging exceeds StagingMaxBytes (for RAM-only ChunkStores without DataDir).
 func WithStagingSpill(dir string, maxDiskBytes int64) Option {
 	return func(c *Config) {
 		c.StagingDir = dir
@@ -351,8 +351,16 @@ func WithStagingSpill(dir string, maxDiskBytes int64) Option {
 	}
 }
 
+// WithStagingMaxDiskBytes configures the disk spill budget (default: 2 GiB) for
+// persistent KVChunkStore staging when WithDataDir is enabled.
+func WithStagingMaxDiskBytes(maxDiskBytes int64) Option {
+	return func(c *Config) {
+		c.StagingMaxDiskBytes = maxDiskBytes
+	}
+}
+
 // WithDataDir enables persistent Pebble v2 (or EngineFactory) storage under dir
-// for chunks, manifests, and staging spill files.
+// for chunks and manifests (with KV-backed single-write staging).
 func WithDataDir(dir string) Option {
 	return func(c *Config) { c.DataDir = dir }
 }

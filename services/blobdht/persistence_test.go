@@ -14,6 +14,7 @@ import (
 
 	"github.com/eika123/ifrit"
 	"github.com/eika123/ifrit/digestmaps"
+	"github.com/eika123/ifrit/digestmaps/pebblekv"
 	"github.com/eika123/ifrit/services"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -92,7 +93,7 @@ func TestPersistence_MultiNodePebbleV2_DiskSpillStaging_AndRestart(t *testing.T)
 			WithChunkSyncMode(digestmaps.SyncNever),
 			WithManifestSyncMode(digestmaps.SyncAlways),
 			WithStaging(32*1024, 2*time.Minute),
-			WithStagingSpill(filepath.Join(dataDirs[idx], "spill"), 16*1024*1024),
+			WithStagingMaxDiskBytes(16*1024*1024),
 			WithDataPlane(services.DataPlaneConfig{GRPCServers: 1, ConnsPerServer: 1}),
 		)
 		require.NoError(t, err)
@@ -161,10 +162,9 @@ func TestPersistence_MultiNodePebbleV2_DiskSpillStaging_AndRestart(t *testing.T)
 		clients[i].Stop()
 	}
 
-	// Verify zero leaked .stage files remain in any node's spill directory after Close().
+	// Verify zero leaked .stage files and zero leaked KV staging/ keys remain after Close().
 	for i := range numNodes {
-		spillRoot := filepath.Join(dataDirs[i], "spill")
-		err := filepath.Walk(spillRoot, func(path string, info os.FileInfo, walkErr error) error {
+		err := filepath.Walk(dataDirs[i], func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
 				if os.IsNotExist(walkErr) {
 					return nil
@@ -177,6 +177,16 @@ func TestPersistence_MultiNodePebbleV2_DiskSpillStaging_AndRestart(t *testing.T)
 			return nil
 		})
 		require.NoError(t, err)
+
+		eng, err := pebblekv.Open(pebblekv.Config{Dir: filepath.Join(dataDirs[i], "persist-media", "chunks-p0")})
+		require.NoError(t, err)
+		var stagingKeys int
+		require.NoError(t, eng.ScanKeys([]byte("chunks/staging/"), func(_ []byte) error {
+			stagingKeys++
+			return nil
+		}))
+		assert.Equal(t, 0, stagingKeys, "node %d leaked KV staging/ keys after Close()", i)
+		require.NoError(t, eng.Close())
 	}
 
 	// Restart ALL 3 nodes with the exact same certificates and Pebble v2 DataDirs!

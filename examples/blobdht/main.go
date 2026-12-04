@@ -357,7 +357,7 @@ func main() {
 		if nodeBlobDir != "" {
 			blobOpts = append(blobOpts,
 				blobdht.WithDataDir(nodeBlobDir),
-				blobdht.WithStagingSpill(filepath.Join(nodeBlobDir, *serviceID, "staging"), stagingMaxDisk),
+				blobdht.WithStagingMaxDiskBytes(stagingMaxDisk),
 			)
 		}
 

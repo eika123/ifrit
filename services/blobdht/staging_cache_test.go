@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/digestmaps"
+	"github.com/eika123/ifrit/digestmaps/pebblekv"
+	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
+	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -327,4 +330,117 @@ func TestStagingCache_ConcurrentPutGetTake_LockFreeSpill(t *testing.T) {
 		}(w)
 	}
 	wg.Wait()
+}
+
+func TestStagingCache_KVSpill_ZeroCopyPromote_AndExpiry(t *testing.T) {
+	eng, err := pebblekv.Open(pebblekv.Config{Dir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, eng.Close()) }()
+
+	kvChunks, err := NewKVChunkStore(KVChunkStoreConfig{
+		Engine:             eng,
+		Namespace:          "chunks",
+		SyncMode:           digestmaps.SyncNever,
+		CloseEngineOnClose: false,
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kvChunks.Close()) }()
+
+	chunksStore, err := ratelessIBLT.WrapStore(kvChunks)
+	require.NoError(t, err)
+
+	var mu sync.Mutex
+	fakeNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	sc, err := newStagingCacheWithConfig(StagingConfig{
+		MaxMemBytes:  256,
+		MaxDiskBytes: 64 * 1024,
+		TTL:          10 * time.Second,
+		SpillBackend: newKVSpillBackend(kvChunks),
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, sc.Close()) }()
+	sc.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return fakeNow
+	}
+
+	// 1. Direct-spill an oversized chunk (300B > MaxMemBytes=256), then expire & sweep it.
+	cExp := bytes.Repeat([]byte{0xEE}, 300)
+	dExp := digestmaps.SumDigest(cExp)
+	require.NoError(t, sc.Put(dExp, cExp))
+	assert.Equal(t, int64(300), sc.UsedDiskBytes())
+	assert.Equal(t, 0, chunksStore.Size())
+
+	mu.Lock()
+	fakeNow = fakeNow.Add(11 * time.Second)
+	mu.Unlock()
+
+	assert.Equal(t, 1, sc.SweepExpired())
+	assert.Equal(t, int64(0), sc.UsedBytes())
+
+	scanCount := func(prefix string) int {
+		var n int
+		require.NoError(t, eng.ScanKeys([]byte(prefix), func(_ []byte) error {
+			n++
+			return nil
+		}))
+		return n
+	}
+	assert.Equal(t, 0, scanCount("chunks/staging/"))
+	assert.Equal(t, 0, scanCount("chunks/digests/"))
+
+	// 2. Stage 3x200B chunks: first two spill to KV, third remains resident in RAM.
+	c0 := bytes.Repeat([]byte{0x10}, 200)
+	c1 := bytes.Repeat([]byte{0x20}, 200)
+	c2 := bytes.Repeat([]byte{0x30}, 200)
+	d0, d1, d2 := digestmaps.SumDigest(c0), digestmaps.SumDigest(c1), digestmaps.SumDigest(c2)
+
+	require.NoError(t, sc.Put(d0, c0))
+	require.NoError(t, sc.Put(d1, c1))
+	require.NoError(t, sc.Put(d2, c2))
+	assert.Equal(t, int64(400), sc.UsedDiskBytes())
+	assert.Equal(t, int64(200), sc.UsedMemBytes())
+	assert.Equal(t, 2, scanCount("chunks/staging/"))
+	assert.Equal(t, 0, chunksStore.Size())
+	assert.False(t, kvChunks.HasChunk(d0))
+	assert.False(t, kvChunks.HasChunk(d1))
+	assert.False(t, kvChunks.HasChunk(d2))
+
+	// 3. Zero-copy promote KV-spilled chunks and batch-insert RAM chunks.
+	ramChunks, kvPromoted, err := sc.TakeForPromotion([]digestmaps.Digest{d0, d1, d2}, func(kvDigests []digestmaps.Digest) error {
+		_, applyErr := ratelessIBLT.PromoteStaged(chunksStore, kvDigests)
+		return applyErr
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, kvPromoted)
+	require.Len(t, ramChunks, 1)
+	assert.Equal(t, int64(0), sc.UsedBytes())
+	assert.Equal(t, 0, sc.Len())
+
+	addedRAM, err := chunksStore.InsertBatch(ramChunks...)
+	require.NoError(t, err)
+	assert.Equal(t, 1, addedRAM)
+
+	assert.Equal(t, 3, chunksStore.Size())
+	assert.Equal(t, 0, scanCount("chunks/staging/"))
+
+	for digest, want := range map[digestmaps.Digest][]byte{d0: c0, d1: c1, d2: c2} {
+		assert.True(t, kvChunks.HasChunk(digest))
+		got, found, err := kvChunks.GetChunk(digest)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, want, got)
+	}
+
+	// Verify incremental RIBLT fingerprint matches an independent reference store.
+	refStore, err := ratelessIBLT.WrapStore(newMemChunkStore())
+	require.NoError(t, err)
+	_, err = refStore.InsertBatch(
+		&blobdhtpb.Chunk{Digest: d0[:], Data: c0},
+		&blobdhtpb.Chunk{Digest: d1[:], Data: c1},
+		&blobdhtpb.Chunk{Digest: d2[:], Data: c2},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, refStore.Fingerprint(), chunksStore.Fingerprint())
 }

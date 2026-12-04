@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/digestmaps"
+	blobdhtpb "github.com/eika123/ifrit/services/blobdht/proto"
 )
 
 const (
@@ -100,6 +101,40 @@ func (b *fileSpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
 func (b *fileSpillBackend) ZeroCopyPromote() bool { return false }
 
 func (b *fileSpillBackend) Close() error { return nil }
+
+// kvSpillBackend stores spilled staging chunks directly inside KVChunkStore's staging
+// namespace, enabling single-write persistence and zero-copy metadata-only promotion.
+type kvSpillBackend struct {
+	store stagedChunkStore
+}
+
+func newKVSpillBackend(store stagedChunkStore) *kvSpillBackend {
+	return &kvSpillBackend{store: store}
+}
+
+func (b *kvSpillBackend) WriteBatch(chunks []spillChunk) error {
+	pbChunks := make([]*blobdhtpb.Chunk, 0, len(chunks))
+	for _, c := range chunks {
+		d := c.digest
+		pbChunks = append(pbChunks, &blobdhtpb.Chunk{
+			Digest: d[:],
+			Data:   c.data,
+		})
+	}
+	return b.store.StageChunks(pbChunks...)
+}
+
+func (b *kvSpillBackend) Read(digest digestmaps.Digest) ([]byte, bool, error) {
+	return b.store.GetStagedChunk(digest)
+}
+
+func (b *kvSpillBackend) DeleteBatch(digests []digestmaps.Digest) error {
+	return b.store.DeleteStagedChunks(digests)
+}
+
+func (b *kvSpillBackend) ZeroCopyPromote() bool { return true }
+
+func (b *kvSpillBackend) Close() error { return nil }
 
 // StagingConfig configures the local uncommitted chunk staging buffer.
 // When SpillBackend and Dir are empty, staging is strictly RAM-only capped at MaxMemBytes.
@@ -710,29 +745,128 @@ func (sc *stagingCache) Take(digest digestmaps.Digest) ([]byte, bool) {
 	return data, true
 }
 
+func (sc *stagingCache) popEntryLocked(digest digestmaps.Digest, now time.Time) (stagedEntry, bool, bool) {
+	entry, ok := sc.entries[digest]
+	if !ok {
+		return stagedEntry{}, false, false
+	}
+	delete(sc.entries, digest)
+	if entry.onDisk {
+		sc.usedDisk -= entry.size
+	} else {
+		sc.usedMemBytes -= entry.size
+	}
+	return entry, now.After(entry.expiresAt), true
+}
+
 func (sc *stagingCache) popForTake(digest digestmaps.Digest) (ramData []byte, onDisk bool, expired bool, spillBackend stagingSpillBackend, ch chan struct{}) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
-	entry, ok := sc.entries[digest]
+	entry, expired, ok := sc.popEntryLocked(digest, sc.nowFn())
 	if !ok {
 		return nil, false, true, nil, nil
 	}
-	delete(sc.entries, digest)
-	expired = sc.nowFn().After(entry.expiresAt)
 
 	// Resident in RAM (including while spilling == true): return immediately with zero disk I/O;
 	// any in-flight spill sees !stillExists when it finishes and cleans up its orphan spill copy.
 	if !entry.onDisk {
-		sc.usedMemBytes -= entry.size
 		return entry.data, false, expired, nil, nil
 	}
-
-	sc.usedDisk -= entry.size
 	if sc.closed || sc.spill == nil {
 		return nil, true, true, nil, nil
 	}
 	return nil, true, expired, sc.spill, sc.reserveActiveSpillLocked(digest)
+}
+
+type promotionPopResult struct {
+	ramChunks    []*blobdhtpb.Chunk
+	diskDigests  []digestmaps.Digest
+	expiredDisk  []digestmaps.Digest
+	spillBackend stagingSpillBackend
+	zeroCopy     bool
+	diskCh       chan struct{}
+}
+
+// TakeForPromotion atomically pops all non-expired staged entries matching digests.
+// Resident RAM chunks (and file-spilled chunks) are returned in ramChunks for batch commit.
+// When the spill backend supports ZeroCopyPromote, spilled chunks are promoted in place via
+// promoteKV under activeSpill protection without re-reading or rewriting payload bytes.
+func (sc *stagingCache) TakeForPromotion(digests []digestmaps.Digest, promoteKV func([]digestmaps.Digest) error) ([]*blobdhtpb.Chunk, int, error) {
+	pop := sc.popForPromotion(digests)
+	if len(pop.expiredDisk) > 0 {
+		sc.deleteSpilled(pop.expiredDisk)
+	}
+	if len(pop.diskDigests) == 0 || pop.spillBackend == nil {
+		return pop.ramChunks, 0, nil
+	}
+	defer sc.finishActiveSpill(pop.diskCh, pop.diskDigests...)
+
+	if pop.zeroCopy {
+		if promoteKV == nil {
+			delErr := pop.spillBackend.DeleteBatch(pop.diskDigests)
+			return pop.ramChunks, 0, errors.Join(errors.New("blobdht: zero-copy promote callback is required"), delErr)
+		}
+		if err := promoteKV(pop.diskDigests); err != nil {
+			delErr := pop.spillBackend.DeleteBatch(pop.diskDigests)
+			return pop.ramChunks, 0, errors.Join(err, delErr)
+		}
+		return pop.ramChunks, len(pop.diskDigests), nil
+	}
+
+	ramChunks := pop.ramChunks
+	for _, d := range pop.diskDigests {
+		data, found, readErr := pop.spillBackend.Read(d)
+		if readErr == nil && found && digestmaps.SumDigest(data) == d {
+			digestCopy := d
+			ramChunks = append(ramChunks, &blobdhtpb.Chunk{
+				Digest: digestCopy[:],
+				Data:   data,
+			})
+		}
+	}
+	delErr := pop.spillBackend.DeleteBatch(pop.diskDigests)
+	return ramChunks, 0, delErr
+}
+
+func (sc *stagingCache) popForPromotion(digests []digestmaps.Digest) promotionPopResult {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	now := sc.nowFn()
+	var res promotionPopResult
+	for _, d := range digests {
+		entry, expired, ok := sc.popEntryLocked(d, now)
+		if !ok {
+			continue
+		}
+		if !entry.onDisk {
+			if !expired {
+				digestCopy := d
+				res.ramChunks = append(res.ramChunks, &blobdhtpb.Chunk{
+					Digest: digestCopy[:],
+					Data:   entry.data,
+				})
+			}
+			continue
+		}
+		if expired {
+			res.expiredDisk = append(res.expiredDisk, d)
+			continue
+		}
+		res.diskDigests = append(res.diskDigests, d)
+	}
+
+	if len(res.diskDigests) > 0 {
+		if sc.closed || sc.spill == nil {
+			res.diskDigests = nil
+		} else {
+			res.spillBackend = sc.spill
+			res.zeroCopy = sc.spill.ZeroCopyPromote()
+			res.diskCh = sc.reserveActiveSpillLocked(res.diskDigests...)
+		}
+	}
+	return res
 }
 
 // SweepExpired evicts all expired entries (deleting any spilled copies outside sc.mu.Lock())
@@ -753,7 +887,7 @@ func (sc *stagingCache) popAllExpired() (int, []digestmaps.Digest) {
 }
 
 // sweepExpiredLocked evicts expired entries under sc.mu.Lock() and returns the count
-// evicted along with any on-disk digests that the caller should unlink via deleteExpiredUnlocked.
+// evicted along with any on-disk digests that the caller should unlink via deleteSpilled.
 func (sc *stagingCache) sweepExpiredLocked(now time.Time) (int, []digestmaps.Digest) {
 	evicted := 0
 	var expiredOnDisk []digestmaps.Digest

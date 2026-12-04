@@ -394,6 +394,141 @@ func TestUniqueKeyedKVStore_AtomicPersistenceAndReopen(t *testing.T) {
 	}
 }
 
+func TestUniqueKeyedKVStore_StagingZeroCopyPromoteAndCrashSweep(t *testing.T) {
+	dir := t.TempDir()
+	eng, err := pebblekv.Open(pebblekv.Config{Dir: dir})
+	require.NoError(t, err)
+
+	makeStore := func(engine digestmaps.KVEngine) *digestmaps.UniqueKeyedKVStore[[32]byte, keyedItem] {
+		s, err := digestmaps.NewUniqueKeyedKVStore(digestmaps.UniqueKeyedKVStoreConfig[[32]byte, keyedItem]{
+			Engine:       engine,
+			Namespace:    "chunks",
+			Hasher:       keyedItemHasher,
+			KeyExtractor: func(it keyedItem) [32]byte { return it.Key },
+			KeyEncode:    func(k [32]byte) []byte { return k[:] },
+			KeyDecode: func(b []byte) ([32]byte, error) {
+				var k [32]byte
+				if len(b) != 32 {
+					return k, fmt.Errorf("invalid key length %d", len(b))
+				}
+				copy(k[:], b)
+				return k, nil
+			},
+			Codec:              keyedItemCodec{},
+			SyncMode:           digestmaps.SyncNever,
+			CloseEngineOnClose: false,
+		})
+		require.NoError(t, err)
+		return s
+	}
+
+	makeItem := func(tag string) keyedItem {
+		data := []byte(fmt.Sprintf("%s-%s", tag, bytes.Repeat([]byte("Z"), 2048)))
+		return keyedItem{Key: sha256.Sum256(data), Data: data}
+	}
+
+	s1 := makeStore(eng)
+	staged := []keyedItem{
+		makeItem("stage-0"),
+		makeItem("stage-1"),
+		makeItem("stage-2-delete"),
+		makeItem("stage-3-crash-orphan"),
+	}
+
+	require.NoError(t, s1.StageBatch(staged...))
+
+	// Staged entries must remain invisible to committed reads, ForEach, Size, and Fingerprint.
+	assert.Equal(t, 0, s1.Size())
+	assert.Equal(t, digestmaps.DigestSymbol(0), s1.Fingerprint())
+	for _, it := range staged {
+		assert.False(t, s1.ContainsKey(it.Key))
+		_, committed, err := s1.GetByKey(it.Key)
+		require.NoError(t, err)
+		assert.False(t, committed)
+
+		got, found, err := s1.GetStaged(it.Key)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, it.Data, got.Data)
+	}
+
+	// Insert one normal committed item alongside staged entries.
+	baseItem := makeItem("committed-base")
+	baseSym, added, err := s1.Insert(baseItem)
+	require.NoError(t, err)
+	require.True(t, added)
+
+	// Zero-copy promote staged[0] and staged[1] into committed storage.
+	promotedSyms, err := s1.PromoteStagedBatch([][32]byte{staged[0].Key, staged[1].Key})
+	require.NoError(t, err)
+	require.Len(t, promotedSyms, 2)
+	assert.Equal(t, 3, s1.Size())
+	expectedFP := baseSym.XOR(promotedSyms[0]).XOR(promotedSyms[1])
+	assert.Equal(t, expectedFP, s1.Fingerprint())
+
+	// ForEach must yield only committed items (never remaining staged items).
+	var visited [][32]byte
+	require.NoError(t, s1.ForEach(func(it keyedItem) error {
+		visited = append(visited, it.Key)
+		return nil
+	}))
+	assert.ElementsMatch(t, [][32]byte{baseItem.Key, staged[0].Key, staged[1].Key}, visited)
+
+	// Promoted staging leases must be cleared while committed data remains intact.
+	for _, k := range [][32]byte{staged[0].Key, staged[1].Key} {
+		_, stillStaged, err := s1.GetStaged(k)
+		require.NoError(t, err)
+		assert.False(t, stillStaged)
+	}
+	for _, it := range []keyedItem{baseItem, staged[0], staged[1]} {
+		got, found, err := s1.GetByKey(it.Key)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, it.Data, got.Data)
+	}
+
+	// Deleting staged[2] and an already-promoted key must remove staged[2] without touching staged[0].
+	require.NoError(t, s1.DeleteStagedBatch([][32]byte{staged[2].Key, staged[0].Key}))
+	_, stillStaged2, err := s1.GetStaged(staged[2].Key)
+	require.NoError(t, err)
+	assert.False(t, stillStaged2)
+	got0, found0, err := s1.GetByKey(staged[0].Key)
+	require.NoError(t, err)
+	require.True(t, found0)
+	assert.Equal(t, staged[0].Data, got0.Data)
+
+	// Leave staged[3] uncommitted and reopen Pebble (simulating crash recovery).
+	require.NoError(t, s1.Close())
+	require.NoError(t, eng.Close())
+
+	eng2, err := pebblekv.Open(pebblekv.Config{Dir: dir})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, eng2.Close()) }()
+
+	s2 := makeStore(eng2)
+	defer func() { assert.NoError(t, s2.Close()) }()
+
+	// Startup must sweep stale staging/ leases and uncommitted digests/, leaving committed state exact.
+	var stagingKeys int
+	require.NoError(t, eng2.ScanKeys([]byte("chunks/staging/"), func(_ []byte) error {
+		stagingKeys++
+		return nil
+	}))
+	assert.Equal(t, 0, stagingKeys)
+	_, found3, err := s2.GetStaged(staged[3].Key)
+	require.NoError(t, err)
+	assert.False(t, found3)
+	assert.Equal(t, 3, s2.Size())
+	assert.Equal(t, expectedFP, s2.Fingerprint())
+
+	for _, it := range []keyedItem{baseItem, staged[0], staged[1]} {
+		got, found, err := s2.GetByKey(it.Key)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, it.Data, got.Data)
+	}
+}
+
 func TestPebbleKVStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()

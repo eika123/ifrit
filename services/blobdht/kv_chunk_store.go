@@ -99,8 +99,39 @@ func (s *KVChunkStore) HasChunk(digest digestmaps.Digest) bool {
 // GetChunk retrieves an owned copy of the committed chunk payload for digest.
 func (s *KVChunkStore) GetChunk(digest digestmaps.Digest) ([]byte, bool, error) {
 	chunk, found, err := s.GetByKey(digest)
+	return chunkDataResult(chunk, found, err)
+}
+
+func chunkDataResult(chunk *blobdhtpb.Chunk, found bool, err error) ([]byte, bool, error) {
 	if err != nil || !found || chunk == nil {
 		return nil, false, err
 	}
 	return chunk.GetData(), true, nil
+}
+
+// stagedChunkStore is an optional capability implemented by ChunkStores backed by
+// UniqueKeyedKVStore, enabling single-write staging inside the same KV database and
+// zero-copy metadata-only promotion into the committed index.
+type stagedChunkStore interface {
+	StageChunks(chunks ...*blobdhtpb.Chunk) error
+	GetStagedChunk(digest digestmaps.Digest) ([]byte, bool, error)
+	PromoteStagedBatch(digests []digestmaps.Digest) ([]digestmaps.DigestSymbol, error)
+	DeleteStagedChunks(digests []digestmaps.Digest) error
+}
+
+// StageChunks persists uncommitted chunks into the store's staging namespace without
+// exposing them as committed chunks.
+func (s *KVChunkStore) StageChunks(chunks ...*blobdhtpb.Chunk) error {
+	return s.StageBatch(chunks...)
+}
+
+// GetStagedChunk retrieves the payload bytes of a staged (uncommitted) chunk.
+func (s *KVChunkStore) GetStagedChunk(digest digestmaps.Digest) ([]byte, bool, error) {
+	chunk, found, err := s.GetStaged(digest)
+	return chunkDataResult(chunk, found, err)
+}
+
+// DeleteStagedChunks deletes uncommitted staged chunks and their unreferenced digests.
+func (s *KVChunkStore) DeleteStagedChunks(digests []digestmaps.Digest) error {
+	return s.DeleteStagedBatch(digests)
 }
