@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log"
@@ -20,6 +22,56 @@ import (
 	"github.com/eika123/ifrit/services"
 	"github.com/eika123/ifrit/services/blobdht"
 )
+
+// loadSavedNodePorts checks whether certDir contains a persisted node identity
+// (key.pem + self-*.pem) and extracts the TCP/UDP ports baked into Subject.Locality.
+func loadSavedNodePorts(certDir string) (tcpPort, udpPort int, exists bool, err error) {
+	if _, statErr := os.Stat(filepath.Join(certDir, "key.pem")); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return 0, 0, false, nil
+		}
+		return 0, 0, false, statErr
+	}
+	matches, err := filepath.Glob(filepath.Join(certDir, "self-*.pem"))
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if len(matches) == 0 {
+		return 0, 0, false, nil
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		return 0, 0, false, err
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return 0, 0, false, fmt.Errorf("decode PEM in %q", matches[0])
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("parse cert %q: %w", matches[0], err)
+	}
+	if len(cert.Subject.Locality) < 2 {
+		return 0, 0, false, fmt.Errorf("cert %q missing TCP/UDP locality addresses", matches[0])
+	}
+	_, tcpStr, err := net.SplitHostPort(cert.Subject.Locality[0])
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("parse TCP addr %q: %w", cert.Subject.Locality[0], err)
+	}
+	_, udpStr, err := net.SplitHostPort(cert.Subject.Locality[1])
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("parse UDP addr %q: %w", cert.Subject.Locality[1], err)
+	}
+	tcpPort, err = strconv.Atoi(tcpStr)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	udpPort, err = strconv.Atoi(udpStr)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return tcpPort, udpPort, true, nil
+}
 
 // parseByteSize parses byte counts given as plain integers ("134217728") or with
 // binary/decimal suffixes ("128MiB", "4GiB", "512KiB", "1M", "4G", "500MB", "4GB").
@@ -136,24 +188,50 @@ func main() {
 			stagingMaxMem)
 	}
 
-	caDir, err := os.MkdirTemp("", "ifrit-blobdht-ca-*")
-	if err != nil {
-		log.Fatalf("create temp CA dir: %v", err)
+	var (
+		caDir     string
+		cleanupCA bool
+	)
+	if *dataDir != "" {
+		caDir = filepath.Join(*dataDir, "ca")
+		if err := os.MkdirAll(caDir, 0o755); err != nil {
+			log.Fatalf("create CA dir %q: %v", caDir, err)
+		}
+	} else {
+		var err error
+		caDir, err = os.MkdirTemp("", "ifrit-blobdht-ca-*")
+		if err != nil {
+			log.Fatalf("create temp CA dir: %v", err)
+		}
+		cleanupCA = true
 	}
-	defer func() { _ = os.RemoveAll(caDir) }()
+	defer func() {
+		if cleanupCA {
+			_ = os.RemoveAll(caDir)
+		}
+	}()
 
-	ca, err := cauth.NewCa(caDir)
-	if err != nil {
-		log.Fatalf("init CA: %v", err)
-	}
-	if err := ca.NewGroup(3, 5); err != nil {
-		log.Fatalf("new CA group: %v", err)
-	}
-	if err := ca.SavePrivateKey(); err != nil {
-		log.Fatalf("save CA key: %v", err)
-	}
-	if err := ca.SaveCertificate(); err != nil {
-		log.Fatalf("save CA cert: %v", err)
+	var ca *cauth.Ca
+	if _, statErr := os.Stat(filepath.Join(caDir, "key.pem")); statErr == nil {
+		ca, err = cauth.LoadCa(caDir, 5, 3)
+		if err != nil {
+			log.Fatalf("load persisted CA from %q: %v", caDir, err)
+		}
+		log.Printf("Loaded persisted CA from %s", caDir)
+	} else {
+		ca, err = cauth.NewCa(caDir)
+		if err != nil {
+			log.Fatalf("init CA: %v", err)
+		}
+		if err := ca.NewGroup(3, 5); err != nil {
+			log.Fatalf("new CA group: %v", err)
+		}
+		if err := ca.SavePrivateKey(); err != nil {
+			log.Fatalf("save CA key: %v", err)
+		}
+		if err := ca.SaveCertificate(); err != nil {
+			log.Fatalf("save CA cert: %v", err)
+		}
 	}
 
 	caLis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -190,28 +268,53 @@ func main() {
 		}
 	}()
 
+	nodeAddrs := make([]string, 0, *nodes)
 	for i := range *nodes {
-		certDir, err := os.MkdirTemp("", fmt.Sprintf("ifrit-blobdht-node%d-*", i))
-		if err != nil {
-			log.Fatalf("create node cert dir: %v", err)
-		}
-		tempDirs = append(tempDirs, certDir)
-
 		var (
+			certDir        string
 			nodeControlDir string
 			nodeBlobDir    string
+			isNewNode      = true
+			tcpPort        int
+			udpPort        int
 		)
 		if *dataDir != "" {
 			nodeRoot := filepath.Join(*dataDir, fmt.Sprintf("node-%d", i))
+			certDir = filepath.Join(nodeRoot, "certs")
 			nodeControlDir = filepath.Join(nodeRoot, "control")
 			nodeBlobDir = filepath.Join(nodeRoot, "blobdht")
+
+			savedTCP, savedUDP, exists, portErr := loadSavedNodePorts(certDir)
+			if portErr != nil {
+				log.Fatalf("load saved certs for node %d from %q: %v", i, certDir, portErr)
+			}
+			if exists {
+				isNewNode = false
+				tcpPort = savedTCP
+				udpPort = savedUDP
+			}
+		} else {
+			var err error
+			certDir, err = os.MkdirTemp("", fmt.Sprintf("ifrit-blobdht-node%d-*", i))
+			if err != nil {
+				log.Fatalf("create node cert dir: %v", err)
+			}
+			tempDirs = append(tempDirs, certDir)
+		}
+
+		var entryAddrs []string
+		if !isNewNode && len(nodeAddrs) > 0 {
+			entryAddrs = append([]string(nil), nodeAddrs...)
 		}
 
 		c, err := ifrit.NewClient(&ifrit.Config{
-			New:                  true,
+			New:                  isNewNode,
+			TCPPort:              tcpPort,
+			UDPPort:              udpPort,
 			Hostname:             "127.0.0.1",
 			CertPath:             certDir,
 			CAAddr:               caAddr,
+			EntryAddrs:           entryAddrs,
 			GossipInterval:       300 * time.Millisecond,
 			MonitorInterval:      500 * time.Millisecond,
 			ViewUpdateInterval:   500 * time.Millisecond,
@@ -224,6 +327,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("new client %d: %v", i, err)
 		}
+		if *dataDir != "" && isNewNode {
+			if err := c.SavePrivateKey(); err != nil {
+				log.Fatalf("save private key for node %d: %v", i, err)
+			}
+			if err := c.SaveCertificate(); err != nil {
+				log.Fatalf("save certificate for node %d: %v", i, err)
+			}
+		}
+		nodeAddrs = append(nodeAddrs, c.Self().Addr)
 		clients = append(clients, c)
 
 		blobOpts := []blobdht.Option{

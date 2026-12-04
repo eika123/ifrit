@@ -35,6 +35,12 @@ var ErrAlreadyStarted = errors.New("cannot register gRPC service after Node.Star
 // gRPC service with the same ServiceName is already mounted on the Node.
 var ErrGRPCServiceAlreadyRegistered = errors.New("gRPC service already registered on Node")
 
+// ErrControlStoreCAMismatch is returned by NewNode when a persisted ControlStoreDir
+// contains peer certificates signed by a different Certificate Authority than the
+// node's current CA (which would otherwise leave untrusted records in Tier-1 stores
+// and cause unending reconciliation failures).
+var ErrControlStoreCAMismatch = errors.New("persisted control store contains certificates signed by a different CA")
+
 type Node struct {
 	view *discovery.View
 	self *discovery.Peer
@@ -266,6 +272,9 @@ func (n *Node) hydrateFromControlStores() error {
 		for _, item := range certs {
 			cert, err := n.validateCertItem(item)
 			if err != nil {
+				if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+					return fmt.Errorf("%w: %v (reuse the original CA/certs or clear ControlStoreDir)", ErrControlStoreCAMismatch, err)
+				}
 				log.Debug("hydrate: skipping invalid persisted cert", "err", err)
 				continue
 			}
