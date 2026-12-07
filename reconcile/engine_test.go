@@ -165,9 +165,12 @@ func TestEngine_FailClosedDefaults(t *testing.T) {
 	defer cancel()
 	stream, err := reconpb.NewReconcileServiceClient(cc).Reconcile(testutil.OutgoingContext(ctx, "data", naive.ProtocolName))
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&reconpb.Frame{
+	// Server rejects immediately in HandleReconcile before reading; Send may race with server close and return io.EOF.
+	if sendErr := stream.Send(&reconpb.Frame{
 		Payload: &reconpb.Frame_Negotiate{Negotiate: &reconpb.NegotiatePayload{Done: true}},
-	}))
+	}); sendErr != nil {
+		require.ErrorIs(t, sendErr, io.EOF)
+	}
 	_, err = stream.Recv()
 	require.Error(t, err)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
