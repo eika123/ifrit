@@ -138,6 +138,14 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 		cfg = opts[0].withDefaults()
 	}
 
+	if ps == nil {
+		udpSrv, err := NewUdpServer(cs, cfg.UDPConn, cfg.PingTimeout)
+		if err != nil {
+			return nil, err
+		}
+		ps = udpSrv
+	}
+
 	viewStores, err := newControlViewStores(cfg)
 	if err != nil {
 		log.Error(err.Error())

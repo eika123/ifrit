@@ -177,12 +177,9 @@ func NewClient(config *Config) (*Client, error) {
 		return nil, err
 	}
 
-	udpServer, err := comm.NewUdpServer(id, udpConn, resolved.pingTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	n, err := core.NewNode(commService, udpServer, id, id, resolved.nodeOpts)
+	resolved.nodeOpts.UDPConn = udpConn
+	resolved.nodeOpts.PingTimeout = resolved.pingTimeout
+	n, err := core.NewNode(commService, nil, id, id, resolved.nodeOpts)
 	if err != nil {
 		return nil, err
 	}

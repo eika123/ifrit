@@ -169,11 +169,7 @@ func (ps *pingStub) Ping(addr string, m *pb.Ping) (*pb.Pong, error) {
 	return &pb.Pong{}, nil
 }
 
-func (ps *pingStub) PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
-	return nil
-}
-
-func (ps *pingStub) SetFingerprintsProvider(func() comm.Fingerprints) {
+func (ps *pingStub) SetFingerprintsProvider(func() Fingerprints) {
 }
 
 func TestNewNode_ParallelDistinctOptions(t *testing.T) {

@@ -1,4 +1,4 @@
-package comm
+package core
 
 import (
 	"encoding/binary"
@@ -26,7 +26,6 @@ type Fingerprints struct {
 
 type UDPServer struct {
 	conn *net.UDPConn
-	addr string
 
 	exitChan  chan bool
 	pauseChan chan time.Duration
@@ -117,7 +116,7 @@ func (us *UDPServer) Start() {
 			}
 
 			fps := us.getFingerprints()
-			content := us.PongContent(ping.GetNonce(), fps.Data, fps.Accusations, fps.View, fps.Services)
+			content := PongContent(ping.GetNonce(), fps.Data, fps.Accusations, fps.View, fps.Services)
 			r, s, err := us.Sign(content)
 			if err != nil {
 				log.Error(err.Error())
@@ -173,10 +172,6 @@ func (us *UDPServer) getFingerprints() Fingerprints {
 	return Fingerprints{}
 }
 
-func (us *UDPServer) Addr() string {
-	return us.addr
-}
-
 func (us *UDPServer) Pause(d time.Duration) {
 	us.pauseChan <- d
 }
@@ -205,8 +200,4 @@ func PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpSer
 	content = appendFramed(content, fpView)
 	content = appendFramed(content, fpServices)
 	return content
-}
-
-func (us *UDPServer) PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
-	return PongContent(nonce, fpData, fpAcc, fpView, fpServices)
 }

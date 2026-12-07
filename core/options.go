@@ -1,6 +1,7 @@
 package core
 
 import (
+	"net"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ type Options struct {
 	RemovalTimeout         time.Duration
 	PingLimit              uint32
 	PingsPerInterval       int
+	PingTimeout            time.Duration
+	UDPConn                *net.UDPConn
 	ReconciliationStrategy string
 	EntryAddrs             []string
 	SyncConfig             SyncConfig

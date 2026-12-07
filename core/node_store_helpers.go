@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 
-	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
@@ -24,8 +23,8 @@ func (n *Node) FingerprintData() []byte {
 }
 
 // Fingerprints returns the current 8-byte store fingerprints for UDP Pong replies.
-func (n *Node) Fingerprints() comm.Fingerprints {
-	return comm.Fingerprints{
+func (n *Node) Fingerprints() Fingerprints {
+	return Fingerprints{
 		Data:        n.FingerprintData(),
 		Accusations: n.AccusationFingerprintBytes(),
 		View:        n.ViewFingerprintBytes(),

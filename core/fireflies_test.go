@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/core/internal/testutil"
 	"github.com/eika123/ifrit/digestmaps"
@@ -25,22 +24,11 @@ import (
 
 type recordingPingServer struct {
 	pingStub
-	fpProvider func() comm.Fingerprints
+	fpProvider func() Fingerprints
 }
 
-func (r *recordingPingServer) SetFingerprintsProvider(f func() comm.Fingerprints) {
+func (r *recordingPingServer) SetFingerprintsProvider(f func() Fingerprints) {
 	r.fpProvider = f
-}
-
-func appendProtocolFramed(dst []byte, field []byte) []byte {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(field)))
-	dst = append(dst, lenBuf[:]...)
-	return append(dst, field...)
-}
-
-func (r *recordingPingServer) PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
-	return comm.PongContent(nonce, fpData, fpAcc, fpView, fpServices)
 }
 
 func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
@@ -524,27 +512,16 @@ type mockPingService struct {
 	customPong func(p *pb.Ping) (*pb.Pong, error)
 }
 
-func (s *mockPingService) Pause(time.Duration)                              {}
-func (s *mockPingService) Start()                                           {}
-func (s *mockPingService) Stop()                                            {}
-func (s *mockPingService) SetFingerprintsProvider(func() comm.Fingerprints) {}
+func (s *mockPingService) Pause(time.Duration)                         {}
+func (s *mockPingService) Start()                                      {}
+func (s *mockPingService) Stop()                                       {}
+func (s *mockPingService) SetFingerprintsProvider(func() Fingerprints) {}
 
 func (s *mockPingService) Ping(addr string, p *pb.Ping) (*pb.Pong, error) {
 	if s.customPong != nil {
 		return s.customPong(p)
 	}
 	return nil, errors.New("connection timeout")
-}
-
-func appendFramed(dst []byte, field []byte) []byte {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(field)))
-	dst = append(dst, lenBuf[:]...)
-	return append(dst, field...)
-}
-
-func (s *mockPingService) PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
-	return comm.PongContent(nonce, fpData, fpAcc, fpView, fpServices)
 }
 
 func createTestPeer() (*discovery.Peer, *cryptoStub, error) {
@@ -582,7 +559,7 @@ func TestFailureDetector_ProbeSuccess(t *testing.T) {
 	expectedFPView := []byte{0x11, 0x22, 0x33, 0x44}
 	expectedFPServices := []byte{0x55, 0x66, 0x77, 0x88}
 	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
-		r, s, err := cs.Sign(ps.PongContent(p.GetNonce(), expectedFPData, expectedFPAcc, expectedFPView, expectedFPServices))
+		r, s, err := cs.Sign(PongContent(p.GetNonce(), expectedFPData, expectedFPAcc, expectedFPView, expectedFPServices))
 		if err != nil {
 			return nil, err
 		}
@@ -648,7 +625,7 @@ func TestFailureDetector_ProbeRecoveryResetsCount(t *testing.T) {
 
 	// Followed by a successful probe
 	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
-		r, s, err := cs.Sign(ps.PongContent(p.GetNonce(), nil, nil, nil, nil))
+		r, s, err := cs.Sign(PongContent(p.GetNonce(), nil, nil, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
 			Nonce: p.GetNonce(),
@@ -690,7 +667,7 @@ func TestFailureDetector_ProbeTamperedFingerprint(t *testing.T) {
 
 	// Legitimate responder signed original fingerprints with the nonce
 	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
-		r, s, err := cs.Sign(ps.PongContent(p.GetNonce(), originalDataFP, originalAccFP, nil, nil))
+		r, s, err := cs.Sign(PongContent(p.GetNonce(), originalDataFP, originalAccFP, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
 			Nonce: p.GetNonce(),
@@ -714,7 +691,7 @@ func TestFailureDetector_ProbeMismatchedNonce(t *testing.T) {
 
 	wrongNonce := []byte("different-nonce-bytes-1234567890")
 	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
-		r, s, err := cs.Sign(ps.PongContent(wrongNonce, nil, nil, nil, nil))
+		r, s, err := cs.Sign(PongContent(wrongNonce, nil, nil, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
 			Nonce: wrongNonce,

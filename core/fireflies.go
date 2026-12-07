@@ -6,7 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
 	pb "github.com/eika123/ifrit/protobuf"
 	log "github.com/inconshreveable/log15"
@@ -165,8 +164,7 @@ type pingService interface {
 	Ping(string, *pb.Ping) (*pb.Pong, error)
 	Start()
 	Stop()
-	PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte
-	SetFingerprintsProvider(func() comm.Fingerprints)
+	SetFingerprintsProvider(func() Fingerprints)
 }
 
 func newFd(ps pingService, cs cryptoService, maxPing uint32) *failureDetector {
@@ -187,7 +185,7 @@ func (fd *failureDetector) validPong(pong *pb.Pong, pingMsg *pb.Ping, dest *disc
 		return false
 	}
 
-	content := fd.ps.PongContent(pong.GetNonce(), pong.GetFingerprintData(), pong.GetFingerprintAccusations(), pong.GetFingerprintView(), pong.GetFingerprintServices())
+	content := PongContent(pong.GetNonce(), pong.GetFingerprintData(), pong.GetFingerprintAccusations(), pong.GetFingerprintView(), pong.GetFingerprintServices())
 	return fd.cs.Verify(content, sign.GetR(), sign.GetS(), dest.PublicKey())
 }
 

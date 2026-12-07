@@ -6,21 +6,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eika123/ifrit/comm"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/stretchr/testify/assert"
 )
 
 type dummyPingService struct{}
 
-func (d *dummyPingService) Pause(time.Duration)                     {}
-func (d *dummyPingService) Ping(string, *pb.Ping) (*pb.Pong, error) { return nil, nil }
-func (d *dummyPingService) Start()                                  {}
-func (d *dummyPingService) Stop()                                   {}
-func (d *dummyPingService) PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
-	return nil
-}
-func (d *dummyPingService) SetFingerprintsProvider(func() comm.Fingerprints) {}
+func (d *dummyPingService) Pause(time.Duration)                         {}
+func (d *dummyPingService) Ping(string, *pb.Ping) (*pb.Pong, error)     { return nil, nil }
+func (d *dummyPingService) Start()                                      {}
+func (d *dummyPingService) Stop()                                       {}
+func (d *dummyPingService) SetFingerprintsProvider(func() Fingerprints) {}
 
 func TestVizShutdownHandler(t *testing.T) {
 	// Uninitialized node -> returns 500
