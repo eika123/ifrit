@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
 	proto "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
@@ -43,7 +42,7 @@ type View struct {
 
 	accusationStore reconcile.Store[*Accusation]
 	noteStore       reconcile.Store[*Note]
-	certStore       reconcile.Store[*pki.Certificate]
+	certStore       reconcile.Store[*Certificate]
 
 	activeAccusations digestmaps.VersionVectorMutable[string, *Accusation, digestmaps.DigestSymbol]
 
@@ -100,7 +99,7 @@ type signer interface {
 // ViewStores supplies required pre-built reconcilable control stores and timeout settings for a View.
 // All five store fields (Certs, Notes, Accusations, Services, ServiceAccs) must be non-nil.
 type ViewStores struct {
-	Certs          reconcile.Store[*pki.Certificate]
+	Certs          reconcile.Store[*Certificate]
 	Notes          reconcile.Store[*Note]
 	Accusations    reconcile.Store[*Accusation]
 	Services       reconcile.Store[*ServiceNote]
@@ -186,7 +185,7 @@ func NewView(numRings uint32, cert *x509.Certificate, cm connectionManager, s si
 	certStore := vs.Certs
 
 	if cert != nil && len(cert.Raw) > 0 {
-		if _, _, err := certStore.Insert(pki.CertificateFromX509(cert)); err != nil {
+		if _, _, err := certStore.Insert(CertificateFromX509(cert)); err != nil {
 			return nil, fmt.Errorf("insert self certificate: %w", err)
 		}
 	}
@@ -405,7 +404,7 @@ func (v *View) AddFull(id string, cert *x509.Certificate) error {
 	}
 
 	if v.certStore != nil && cert != nil && len(cert.Raw) > 0 {
-		if _, _, err := v.certStore.Insert(pki.CertificateFromX509(cert)); err != nil {
+		if _, _, err := v.certStore.Insert(CertificateFromX509(cert)); err != nil {
 			return fmt.Errorf("insert peer certificate: %w", err)
 		}
 	}
@@ -459,7 +458,7 @@ func (v *View) NoteFingerprint() digestmaps.DigestSymbol {
 }
 
 // CertStore returns the underlying reconcilable store backing peer certificates.
-func (v *View) CertStore() reconcile.Store[*pki.Certificate] {
+func (v *View) CertStore() reconcile.Store[*Certificate] {
 	return v.certStore
 }
 
@@ -477,13 +476,13 @@ func (v *View) CertDigests() ([]digestmaps.DigestSymbol, error) {
 
 // CertByDigest retrieves a Certificate by its digest symbol from the cert store.
 // Panics if v or certStore is nil (i.e. View was not constructed via NewView).
-func (v *View) CertByDigest(d digestmaps.DigestSymbol) (*pki.Certificate, bool, error) {
+func (v *View) CertByDigest(d digestmaps.DigestSymbol) (*Certificate, bool, error) {
 	return v.certStore.GetByDigest(d)
 }
 
 // CertsByDigests retrieves multiple Certificates by their digests from the cert store in a single operation.
 // Panics if v or certStore is nil (i.e. View was not constructed via NewView).
-func (v *View) CertsByDigests(digests []digestmaps.DigestSymbol) ([]*pki.Certificate, bool, error) {
+func (v *View) CertsByDigests(digests []digestmaps.DigestSymbol) ([]*Certificate, bool, error) {
 	return v.certStore.GetByDigests(digests)
 }
 
@@ -1469,7 +1468,7 @@ func (v *View) RemoveTestFull(id string) error {
 			return err
 		}
 		if p.cert != nil && len(p.cert.Raw) > 0 {
-			if _, err := mustMutableStore("certStore", v.certStore).Remove(pki.CertificateFromX509(p.cert)); err != nil {
+			if _, err := mustMutableStore("certStore", v.certStore).Remove(CertificateFromX509(p.cert)); err != nil {
 				return err
 			}
 		}

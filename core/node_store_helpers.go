@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile"
 )
@@ -89,7 +88,7 @@ func (n *Node) NoteDigests() ([]digestmaps.DigestSymbol, error) {
 }
 
 // CertStore returns the underlying reconcilable store backing peer certificates.
-func (n *Node) CertStore() reconcile.Store[*pki.Certificate] {
+func (n *Node) CertStore() reconcile.Store[*discovery.Certificate] {
 	return n.view.CertStore()
 }
 

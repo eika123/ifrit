@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/crypto/pki"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
 	log "github.com/inconshreveable/log15"
@@ -270,8 +269,8 @@ func (n *Node) hydrateFromControlStores() error {
 
 	// 1. Certificates -> viewStore + rings
 	if certStore := n.view.CertStore(); certStore != nil {
-		var certs []*pki.Certificate
-		if err := certStore.ForEach(func(item *pki.Certificate) error {
+		var certs []*discovery.Certificate
+		if err := certStore.ForEach(func(item *discovery.Certificate) error {
 			certs = append(certs, item)
 			return nil
 		}); err != nil {

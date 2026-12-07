@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/digestmaps/pebblekv"
 	pb "github.com/eika123/ifrit/protobuf"
@@ -38,8 +37,8 @@ const (
 // ControlReconcilerHooks defines injectable validation and application hooks for
 // control store reconciliation.
 type ControlReconcilerHooks struct {
-	CertDetector reconcile.TamperDetector[*pki.Certificate]
-	CertApplier  reconcile.ItemApplier[*pki.Certificate]
+	CertDetector reconcile.TamperDetector[*discovery.Certificate]
+	CertApplier  reconcile.ItemApplier[*discovery.Certificate]
 
 	NoteDetector reconcile.TamperDetector[*discovery.Note]
 	NoteApplier  reconcile.ItemApplier[*discovery.Note]
@@ -58,19 +57,19 @@ type ControlReconcilerHooks struct {
 
 type certCodec struct{}
 
-func (certCodec) Encode(c *pki.Certificate) ([]byte, error) {
+func (certCodec) Encode(c *discovery.Certificate) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("cannot encode nil certificate")
 	}
 	return proto.Marshal(c.ToPbMsg())
 }
 
-func (certCodec) Decode(data []byte) (*pki.Certificate, error) {
+func (certCodec) Decode(data []byte) (*discovery.Certificate, error) {
 	var msg pb.Certificate
 	if err := proto.Unmarshal(data, &msg); err != nil {
 		return nil, err
 	}
-	return pki.CertificateFromPb(&msg), nil
+	return discovery.CertificateFromPb(&msg), nil
 }
 
 type noteCodec struct{}
@@ -189,10 +188,10 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 			}
 		}
 
-		certsKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*pki.Certificate]{
+		certsKV, err := digestmaps.NewPersistentStore(digestmaps.PersistentStoreConfig[*discovery.Certificate]{
 			Engine:             eng,
 			Namespace:          "certs",
-			Hasher:             digestmaps.MustDefaultHasher[*pki.Certificate](),
+			Hasher:             digestmaps.MustDefaultHasher[*discovery.Certificate](),
 			Codec:              certCodec{},
 			SyncMode:           syncMode,
 			CloseEngineOnClose: false,
@@ -250,7 +249,7 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 			return nil, fmt.Errorf("open service accusations persistent store: %w", err)
 		}
 
-		certs, err := wrapControlStore[*pki.Certificate](certsKV, useNaive)
+		certs, err := wrapControlStore[*discovery.Certificate](certsKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err
@@ -287,7 +286,7 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 	}
 
 	if useNaive {
-		certs, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*pki.Certificate]())
+		certs, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*discovery.Certificate]())
 		if err != nil {
 			return nil, err
 		}
@@ -316,7 +315,7 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 		}, nil
 	}
 
-	certs, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[*pki.Certificate]())
+	certs, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[*discovery.Certificate]())
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +675,7 @@ type certControlDetector struct {
 	node *Node
 }
 
-func (d certControlDetector) ValidateItem(_ context.Context, item *pki.Certificate) error {
+func (d certControlDetector) ValidateItem(_ context.Context, item *discovery.Certificate) error {
 	_, err := d.node.validateCertItem(item)
 	return err
 }
@@ -738,7 +737,7 @@ func (serviceAccControlDetector) OnMisbehavior(_ context.Context, err error, _ [
 func (n *Node) defaultControlReconcilerHooks() ControlReconcilerHooks {
 	return ControlReconcilerHooks{
 		CertDetector: certControlDetector{node: n},
-		CertApplier: func(_ context.Context, item *pki.Certificate) error {
+		CertApplier: func(_ context.Context, item *discovery.Certificate) error {
 			if item == nil || len(item.Raw()) == 0 {
 				return errNilCert
 			}

@@ -1,4 +1,4 @@
-package pki
+package discovery
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ var (
 )
 
 // Certificate is a lightweight DER-encoded certificate wrapper
-// implementing revIdxStore.CryptographicIdentifier for set reconciliation and membership tracking.
+// implementing digestmaps.CryptographicIdentity for set reconciliation and membership tracking.
 type Certificate struct {
 	raw []byte
 }

@@ -1,4 +1,4 @@
-package pki
+package discovery
 
 import (
 	"crypto/ecdsa"

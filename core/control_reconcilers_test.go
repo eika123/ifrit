@@ -10,7 +10,6 @@ import (
 
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/core/internal/testutil"
-	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
@@ -68,8 +67,8 @@ func TestControlCodecs_RoundTripAndDigestPreservation(t *testing.T) {
 	cert := genNodeCertSignedByCA(t, priv, caCert, caPriv)
 
 	// 1. Certificate codec
-	pkiCert := pki.CertificateFromX509(cert)
-	certHasher := digestmaps.MustDefaultHasher[*pki.Certificate]()
+	pkiCert := discovery.CertificateFromX509(cert)
+	certHasher := digestmaps.MustDefaultHasher[*discovery.Certificate]()
 	rawCert, err := (certCodec{}).Encode(pkiCert)
 	require.NoError(t, err)
 	decodedCert, err := (certCodec{}).Decode(rawCert)
@@ -132,7 +131,7 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	privC, err := genTLSKeys()
 	require.NoError(t, err)
 	certC := genNodeCertSignedByCA(t, privC, caCert, caPriv)
-	_, insertedCert, err := nodeA.view.CertStore().Insert(pki.CertificateFromX509(certC))
+	_, insertedCert, err := nodeA.view.CertStore().Insert(discovery.CertificateFromX509(certC))
 	require.NoError(t, err)
 	require.True(t, insertedCert)
 
@@ -174,13 +173,13 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	var seqMu sync.Mutex
 	var applyOrder []string
 
-	certDet := &stubControlDetector[*pki.Certificate]{}
+	certDet := &stubControlDetector[*discovery.Certificate]{}
 	noteDet := &stubControlDetector[*discovery.Note]{}
 	accDet := &stubControlDetector[*discovery.Accusation]{}
 
 	nodeB.setControlReconcilerHooks(ControlReconcilerHooks{
 		CertDetector: certDet,
-		CertApplier: func(_ context.Context, item *pki.Certificate) error {
+		CertApplier: func(_ context.Context, item *discovery.Certificate) error {
 			seqMu.Lock()
 			applyOrder = append(applyOrder, storeIDCerts)
 			seqMu.Unlock()
@@ -325,7 +324,7 @@ func TestControlReconcilers_CertGuards(t *testing.T) {
 	roguePriv, err := genTLSKeys()
 	require.NoError(t, err)
 	rogueCert := genNodeCertSignedByCA(t, roguePriv, rogueCA, rogueCAPriv)
-	nodeA.view.CertStore().Insert(pki.CertificateFromX509(rogueCert))
+	nodeA.view.CertStore().Insert(discovery.CertificateFromX509(rogueCert))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -333,7 +332,7 @@ func TestControlReconcilers_CertGuards(t *testing.T) {
 	err = nodeA.reconcilePeerStores(ctx, peerBOnA)
 	require.Error(t, err)
 	assert.False(t, nodeB.view.Exists(string(rogueCert.SubjectKeyId)))
-	assert.False(t, nodeB.view.CertStore().ContainsDigest(nodeA.view.CertStore().Digest(pki.CertificateFromX509(rogueCert))))
+	assert.False(t, nodeB.view.CertStore().ContainsDigest(nodeA.view.CertStore().Digest(discovery.CertificateFromX509(rogueCert))))
 }
 
 func TestControlReconcilers_NoteGuards(t *testing.T) {

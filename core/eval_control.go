@@ -14,12 +14,11 @@ import (
 
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/crypto/pki"
 	pb "github.com/eika123/ifrit/protobuf"
 	log "github.com/inconshreveable/log15"
 )
 
-func (n *Node) validateCertItem(item *pki.Certificate) (*x509.Certificate, error) {
+func (n *Node) validateCertItem(item *discovery.Certificate) (*x509.Certificate, error) {
 	if item == nil || len(item.Raw()) == 0 {
 		return nil, errNilCert
 	}
@@ -36,7 +35,7 @@ func (n *Node) validateCertItem(item *pki.Certificate) (*x509.Certificate, error
 	return cert, nil
 }
 
-func (n *Node) applyVerifiedCert(item *pki.Certificate, cert *x509.Certificate) error {
+func (n *Node) applyVerifiedCert(item *discovery.Certificate, cert *x509.Certificate) error {
 	if cert == nil {
 		return nil
 	}

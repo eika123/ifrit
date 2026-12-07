@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eika123/ifrit/crypto/pki"
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/eika123/ifrit/reconcile/naive"
 	log "github.com/inconshreveable/log15"
@@ -41,7 +40,7 @@ func TestViewTestSuite(t *testing.T) {
 
 func newTestViewStores(t *testing.T) *ViewStores {
 	t.Helper()
-	certs, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*pki.Certificate]())
+	certs, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*Certificate]())
 	require.NoError(t, err)
 	notes, err := naive.NewReconcilableStore(digestmaps.MustDefaultHasher[*Note]())
 	require.NoError(t, err)
@@ -1344,7 +1343,7 @@ func (v *View) AddTestPeer(p *Peer) {
 		log.Error("AddTestPeer viewStore.Insert failed", "err", err)
 	}
 	if v.certStore != nil && p.cert != nil && len(p.cert.Raw) > 0 {
-		if _, _, err := v.certStore.Insert(pki.CertificateFromX509(p.cert)); err != nil {
+		if _, _, err := v.certStore.Insert(CertificateFromX509(p.cert)); err != nil {
 			log.Error("AddTestPeer certStore.Insert failed", "err", err)
 		}
 	}
