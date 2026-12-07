@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/services"
 	messagingpb "github.com/eika123/ifrit/services/messaging/proto"
 	log "github.com/inconshreveable/log15"
@@ -78,7 +78,7 @@ func WithAuthenticator(fn func(context.Context) error) Option {
 // Service implements an opt-in point-to-point messaging and bidirectional streaming
 // service multiplexed by "service-id" gRPC metadata over an Ifrit Host's mTLS server.
 type Service struct {
-	connProvider reconcile.ConnProvider
+	connProvider comm.ConnProvider
 	auth         func(context.Context) error
 	timeout      time.Duration
 	sem          chan struct{}
@@ -190,7 +190,7 @@ func (s *Service) Send(ctx context.Context, serviceID, addr string, data []byte)
 	return s.sendWithConnProvider(ctx, s.connProvider, serviceID, addr, data)
 }
 
-func (s *Service) sendWithConnProvider(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string, data []byte) ([]byte, error) {
+func (s *Service) sendWithConnProvider(ctx context.Context, cp comm.ConnProvider, serviceID, addr string, data []byte) ([]byte, error) {
 	if ctx == nil {
 		ctx = s.baseCtx
 	}
@@ -239,7 +239,7 @@ func (s *Service) SendAsync(serviceID, addr string, data []byte) chan *Message {
 	return s.sendAsyncWithConnProvider(s.connProvider, serviceID, addr, data)
 }
 
-func (s *Service) sendAsyncWithConnProvider(cp reconcile.ConnProvider, serviceID, addr string, data []byte) chan *Message {
+func (s *Service) sendAsyncWithConnProvider(cp comm.ConnProvider, serviceID, addr string, data []byte) chan *Message {
 	ch := make(chan *Message, 1)
 	go func() {
 		defer close(ch)
@@ -259,14 +259,14 @@ func (s *Service) OpenStream(ctx context.Context, serviceID, addr string) (input
 	return s.openStreamWithConnProvider(ctx, s.connProvider, serviceID, addr)
 }
 
-func (s *Service) openStreamWithConnProvider(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string) (inputCh chan<- []byte, replyCh <-chan []byte) {
+func (s *Service) openStreamWithConnProvider(ctx context.Context, cp comm.ConnProvider, serviceID, addr string) (inputCh chan<- []byte, replyCh <-chan []byte) {
 	in := make(chan []byte)
 	out := make(chan []byte)
 	go s.runOutboundStream(ctx, cp, serviceID, addr, in, out)
 	return in, out
 }
 
-func (s *Service) runOutboundStream(ctx context.Context, cp reconcile.ConnProvider, serviceID, addr string, input, reply chan []byte) {
+func (s *Service) runOutboundStream(ctx context.Context, cp comm.ConnProvider, serviceID, addr string, input, reply chan []byte) {
 	defer close(reply)
 
 	if ctx == nil {

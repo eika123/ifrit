@@ -12,7 +12,6 @@ import (
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core"
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/reconcile"
 	"google.golang.org/grpc"
 )
 
@@ -292,7 +291,7 @@ func (dp *DataPlane) EnsureGRPCService(desc *grpc.ServiceDesc, factory func() (a
 }
 
 // PeerAuthenticator delegates to the underlying host's mTLS + live-view authenticator.
-func (dp *DataPlane) PeerAuthenticator() reconcile.PeerAuthenticator {
+func (dp *DataPlane) PeerAuthenticator() comm.PeerAuthenticator {
 	return dp.host.PeerAuthenticator()
 }
 
@@ -301,9 +300,9 @@ func (dp *DataPlane) ValidatePeerCtx(ctx context.Context) (*x509.Certificate, er
 	return dp.host.ValidatePeerCtx(ctx)
 }
 
-// ConnProvider returns a reconcile.ConnProvider backed by this DataPlane's ConnPool
+// ConnProvider returns a comm.ConnProvider backed by this DataPlane's ConnPool
 // (or the host's shared control ConnProvider when ConnsPerServer == 0).
-func (dp *DataPlane) ConnProvider() reconcile.ConnProvider {
+func (dp *DataPlane) ConnProvider() comm.ConnProvider {
 	if dp.connPool == nil {
 		return dp.host.ConnProvider()
 	}
@@ -312,13 +311,13 @@ func (dp *DataPlane) ConnProvider() reconcile.ConnProvider {
 	}
 }
 
-// ConnProviderForEndpoint returns a reconcile.ConnProvider scoped to ep:
+// ConnProviderForEndpoint returns a comm.ConnProvider scoped to ep:
 //   - (S=0, C=0): delegates to host.ConnProvider().
 //   - (S=0, C>=1): dials C pooled connections to addr.
 //   - (S>=1, C>=1): resolves ep's self address or live members' signed DataAddrs from
 //     ServiceNote and stripes across all S × C TCP/HTTP2 connections (with seamless
 //     fallback to peer.Addr for live S=0 peers in heterogeneous clusters).
-func (dp *DataPlane) ConnProviderForEndpoint(ep *Endpoint) reconcile.ConnProvider {
+func (dp *DataPlane) ConnProviderForEndpoint(ep *Endpoint) comm.ConnProvider {
 	if dp.connPool == nil {
 		return dp.host.ConnProvider()
 	}

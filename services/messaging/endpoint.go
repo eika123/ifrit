@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
-	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/services"
 )
 
@@ -58,7 +58,7 @@ func WithTransportOptions(opts ...Option) EndpointOption {
 type Endpoint struct {
 	*services.Endpoint
 	svc          *Service
-	connProvider reconcile.ConnProvider
+	connProvider comm.ConnProvider
 }
 
 // Open announces serviceID in Fireflies ServiceDirectory (creating and auto-starting

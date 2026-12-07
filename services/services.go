@@ -33,8 +33,8 @@ type TransportHost interface {
 	// own RPC mux keyed by serviceID metadata).
 	EnsureGRPCService(desc *grpc.ServiceDesc, factory func() (any, error)) (any, error)
 
-	ConnProvider() reconcile.ConnProvider
-	PeerAuthenticator() reconcile.PeerAuthenticator
+	ConnProvider() comm.ConnProvider
+	PeerAuthenticator() comm.PeerAuthenticator
 	ValidatePeerCtx(ctx context.Context) (*x509.Certificate, error)
 }
 
@@ -279,10 +279,10 @@ func (e *Endpoint) TransportHost() TransportHost {
 	return e.host
 }
 
-// ConnProvider returns a reconcile.ConnProvider backed by this endpoint's DataPlane
+// ConnProvider returns a comm.ConnProvider backed by this endpoint's DataPlane
 // (resolving remote peers' signed DataAddrs and striping across S × C lanes) when a
 // DataPlane is configured, or Host.ConnProvider() otherwise.
-func (e *Endpoint) ConnProvider() reconcile.ConnProvider {
+func (e *Endpoint) ConnProvider() comm.ConnProvider {
 	if e != nil && e.dataPlane != nil {
 		return e.dataPlane.ConnProviderForEndpoint(e)
 	}

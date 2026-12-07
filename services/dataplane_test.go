@@ -10,7 +10,6 @@ import (
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core"
 	pb "github.com/eika123/ifrit/protobuf"
-	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/services"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,8 +22,8 @@ func (noTLSTransportHost) RegisterGRPCService(*grpc.ServiceDesc, any) error { re
 func (noTLSTransportHost) EnsureGRPCService(*grpc.ServiceDesc, func() (any, error)) (any, error) {
 	return nil, nil
 }
-func (noTLSTransportHost) ConnProvider() reconcile.ConnProvider           { return nil }
-func (noTLSTransportHost) PeerAuthenticator() reconcile.PeerAuthenticator { return nil }
+func (noTLSTransportHost) ConnProvider() comm.ConnProvider           { return nil }
+func (noTLSTransportHost) PeerAuthenticator() comm.PeerAuthenticator { return nil }
 func (noTLSTransportHost) ValidatePeerCtx(context.Context) (*x509.Certificate, error) {
 	return nil, nil
 }

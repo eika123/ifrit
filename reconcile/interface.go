@@ -6,9 +6,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/digestmaps"
 	reconpb "github.com/eika123/ifrit/reconcile/proto"
-	"google.golang.org/grpc"
 )
 
 const (
@@ -115,10 +115,10 @@ func (JSONCodec[T]) Decode(data []byte) (T, error) {
 
 // ConnProvider returns a gRPC ClientConnInterface for the given peer address.
 // Pooled connections returned by a ConnProvider are NOT closed by the reconciler.
-type ConnProvider func(ctx context.Context, addr string) (grpc.ClientConnInterface, error)
+type ConnProvider = comm.ConnProvider
 
 // PeerAuthenticator validates an incoming gRPC stream context (e.g. mTLS cert / view admission).
-type PeerAuthenticator func(ctx context.Context) error
+type PeerAuthenticator = comm.PeerAuthenticator
 
 // ItemApplier applies a decoded, validated item into local storage.
 // Returning an error wrapping ErrIgnore skips the item without triggering OnMisbehavior

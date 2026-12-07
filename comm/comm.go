@@ -22,6 +22,13 @@ var (
 	ErrNoCert      = errors.New("no peer certificate present in TLS context")
 )
 
+// ConnProvider returns a gRPC ClientConnInterface for the given peer address.
+// Pooled connections returned by a ConnProvider are NOT closed by callers.
+type ConnProvider func(ctx context.Context, addr string) (grpc.ClientConnInterface, error)
+
+// PeerAuthenticator validates an incoming gRPC stream context (e.g. mTLS cert / view admission).
+type PeerAuthenticator func(ctx context.Context) error
+
 type commOptions struct {
 	advertisedAddr           string
 	compression              bool
