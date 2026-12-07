@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LAYOUT="tala"
+LAYOUT="elk"
+DIRECTION="right"
 SERVICE="blobdht"
 ALL_SERVICES=("blobdht" "dht" "messaging")
 SKETCH=true
+NESTED=false
+EXCLUDE_CRYPTO=false
+HIDE_INTERNALS=false
+CORE_ONLY=false
+DIRECT_ONLY=false
+DEPTH=""
+TRED=false
 
 # excludes reconcile/proto and protobuf
 EXCLUDE_PROTO=true
@@ -20,11 +28,20 @@ Generate a package dependency diagram for one service alongside core membership 
 Options:
   -s, --service NAME           Service to include: ${ALL_SERVICES[*]} (default: $SERVICE)
   -l, --layout ENGINE          D2 layout engine: dagre, elk, or tala (default: $LAYOUT)
+  -d, --direction DIR          Layout direction: right, down, left, up (default: $DIRECTION)
   -e, --excludeproto           Exclude reconcile/proto and protobuf packages (default: $EXCLUDE_PROTO)
       --includeproto           Include reconcile/proto and protobuf packages
       --exclude-service-proto  Exclude services/<service>/proto (default: $EXCLUDE_SERVICE_PROTO)
       --include-service-proto  Include services/<service>/proto
       --sketch[=BOOL]          Render in sketch mode (default: $SKETCH)
+  -n, --nested                 Group subpackages into nested D2 containers (default: $NESTED)
+      --flat                   Use flat package nodes instead of nested containers
+      --exclude-crypto         Exclude crypto packages
+      --hide-internals         Exclude low-level internals (crypto, comm, core/discovery, digestmaps)
+      --core-only              Keep only services/<name>, services, and core (excludes internals + reconcile)
+      --direct-only            Show only direct imports from services/<name> (alias for --depth 1)
+      --depth N                Follow dependencies N hops from services/<name> (0 = unlimited)
+      --tred                   Apply transitive reduction to remove redundant shortcut edges
   -h, --help                   Show this help message
 EOF
 }
@@ -55,6 +72,18 @@ while [[ $# -gt 0 ]]; do
       LAYOUT="${1#*=}"
       shift
       ;;
+    -d|--direction)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "Error: $1 requires an argument." >&2
+        exit 1
+      fi
+      DIRECTION="$2"
+      shift 2
+      ;;
+    -d=*|--direction=*)
+      DIRECTION="${1#*=}"
+      shift
+      ;;
     -e|--excludeproto)
       EXCLUDE_PROTO=true
       shift
@@ -77,6 +106,47 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sketch=*)
       SKETCH="${1#*=}"
+      shift
+      ;;
+    -n|--nested)
+      NESTED=true
+      shift
+      ;;
+    --flat)
+      NESTED=false
+      shift
+      ;;
+    --exclude-crypto)
+      EXCLUDE_CRYPTO=true
+      shift
+      ;;
+    --hide-internals)
+      HIDE_INTERNALS=true
+      shift
+      ;;
+    --core-only)
+      CORE_ONLY=true
+      shift
+      ;;
+    --direct-only)
+      DIRECT_ONLY=true
+      DEPTH=1
+      shift
+      ;;
+    --depth)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "Error: $1 requires an argument." >&2
+        exit 1
+      fi
+      DEPTH="$2"
+      shift 2
+      ;;
+    --depth=*)
+      DEPTH="${1#*=}"
+      shift
+      ;;
+    --tred)
+      TRED=true
       shift
       ;;
     -h|--help)
@@ -110,12 +180,33 @@ fi
 if [[ "$EXCLUDE_SERVICE_PROTO" == true ]]; then
   EXCLUDES="$EXCLUDES,services/${SERVICE}/proto"
 fi
+if [[ "$EXCLUDE_CRYPTO" == true || "$HIDE_INTERNALS" == true || "$CORE_ONLY" == true ]]; then
+  EXCLUDES="$EXCLUDES,crypto"
+fi
+if [[ "$HIDE_INTERNALS" == true || "$CORE_ONLY" == true ]]; then
+  EXCLUDES="$EXCLUDES,comm,core/discovery,digestmaps"
+fi
+if [[ "$CORE_ONLY" == true ]]; then
+  EXCLUDES="$EXCLUDES,reconcile"
+fi
+
+DIAGRAM_ARGS=(--exclude "$EXCLUDES")
+if [[ "$NESTED" == true ]]; then
+  DIAGRAM_ARGS+=(--nested)
+fi
+if [[ -n "$DIRECTION" ]]; then
+  DIAGRAM_ARGS+=(--direction "$DIRECTION")
+fi
+if [[ "$DIRECT_ONLY" == true || -n "$DEPTH" ]]; then
+  DIAGRAM_ARGS+=(--focus "services/${SERVICE}" --depth "${DEPTH:-1}")
+fi
+if [[ "$TRED" == true ]]; then
+  DIAGRAM_ARGS+=(--tred)
+fi
 
 (
   cd "$REPO_ROOT"
-  "$SCRIPT_DIR/go-list-to-diagram.sh" \
-    --exclude "$EXCLUDES" \
-    > "$OUTPUT_PATH"
+  "$SCRIPT_DIR/go-list-to-diagram.sh" "${DIAGRAM_ARGS[@]}" > "$OUTPUT_PATH"
 )
 
 d2 --theme 1 --layout "$LAYOUT" --sketch="$SKETCH" "$OUTPUT_PATH"

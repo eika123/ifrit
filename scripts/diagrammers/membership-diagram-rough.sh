@@ -2,7 +2,9 @@
 set -euo pipefail
 
 LAYOUT="elk"
+DIRECTION="right"
 SKETCH=true
+NESTED=false
 
 # excludes reconcile/proto and protobuf
 EXCLUDE_PROTO=false
@@ -15,8 +17,11 @@ Generate the membership package dependency diagram (.d2 and .svg).
 
 Options:
   -l, --layout ENGINE   D2 layout engine: dagre, elk, or tala (default: $LAYOUT)
+  -d, --direction DIR   Layout direction: right, down, left, up (default: $DIRECTION)
   -e, --excludeproto    Excludes reconcile/proto and protobuf packages
       --sketch[=BOOL]   Render in sketch mode (default: $SKETCH)
+  -n, --nested          Group subpackages into nested D2 containers (default: $NESTED)
+      --flat            Use flat package nodes instead of nested containers
   -h, --help            Show this help message
 EOF
 }
@@ -35,6 +40,18 @@ while [[ $# -gt 0 ]]; do
       LAYOUT="${1#*=}"
       shift
       ;;
+    -d|--direction)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "Error: $1 requires an argument." >&2
+        exit 1
+      fi
+      DIRECTION="$2"
+      shift 2
+      ;;
+    -d=*|--direction=*)
+      DIRECTION="${1#*=}"
+      shift
+      ;;
     -e|--excludeproto)
       EXCLUDE_PROTO=true
       shift
@@ -45,6 +62,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sketch=*)
       SKETCH="${1#*=}"
+      shift
+      ;;
+    -n|--nested)
+      NESTED=true
+      shift
+      ;;
+    --flat)
+      NESTED=false
       shift
       ;;
     -h|--help)
@@ -71,11 +96,17 @@ if [[ "$EXCLUDE_PROTO" == true ]]; then
   EXCLUDES="$EXCLUDES,reconcile/proto,protobuf"
 fi
 
+DIAGRAM_ARGS=(--exclude "$EXCLUDES")
+if [[ "$NESTED" == true ]]; then
+  DIAGRAM_ARGS+=(--nested)
+fi
+if [[ -n "$DIRECTION" ]]; then
+  DIAGRAM_ARGS+=(--direction "$DIRECTION")
+fi
+
 (
   cd "$REPO_ROOT"
-  "$SCRIPT_DIR/go-list-to-diagram.sh" \
-    --exclude "$EXCLUDES" \
-    > "$OUTPUT_PATH"
+  "$SCRIPT_DIR/go-list-to-diagram.sh" "${DIAGRAM_ARGS[@]}" > "$OUTPUT_PATH"
 )
 
 d2 --theme 1 --layout "$LAYOUT" --sketch="$SKETCH" "$OUTPUT_PATH"
