@@ -2,9 +2,7 @@ package core
 
 import (
 	"crypto/ecdsa"
-	"crypto/rand"
 	"crypto/x509"
-	"math/big"
 	"os"
 	"sync"
 	"testing"
@@ -169,9 +167,6 @@ func (ps *pingStub) Ping(addr string, m *pb.Ping) (*pb.Pong, error) {
 	return &pb.Pong{}, nil
 }
 
-func (ps *pingStub) SetFingerprintsProvider(func() Fingerprints) {
-}
-
 func TestNewNode_ParallelDistinctOptions(t *testing.T) {
 	priv1, err := genKeys()
 	require.NoError(t, err)
@@ -214,31 +209,8 @@ type cryptoStub struct {
 	priv *ecdsa.PrivateKey
 }
 
-func (cs *cryptoStub) Verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
-	if pub == nil {
-		log.Error("Peer had no publicKey")
-		return false
-	}
-
-	var rInt, sInt big.Int
-
-	b := crypto.HashContent(data)
-
-	rInt.SetBytes(r)
-	sInt.SetBytes(s)
-
-	return ecdsa.Verify(pub, b, &rInt, &sInt)
-}
-
 func (cs *cryptoStub) Sign(data []byte) ([]byte, []byte, error) {
-	hash := crypto.HashContent(data)
-
-	r, s, err := ecdsa.Sign(rand.Reader, cs.priv, hash)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return r.Bytes(), s.Bytes(), nil
+	return crypto.Sign(cs.priv, data)
 }
 
 type cmStub struct {

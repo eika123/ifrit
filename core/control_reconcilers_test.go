@@ -874,9 +874,7 @@ func TestControlReconcilers_SingleVerifyPerItem(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, inserted)
 
-	// Wrap nodeB's cryptoService to count Verify invocations during reconciliation.
-	counter := &countingCrypto{inner: nodeB.cs}
-	nodeB.cs = counter
+	verifies := countVerify(nodeB)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -884,7 +882,7 @@ func TestControlReconcilers_SingleVerifyPerItem(t *testing.T) {
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
 
 	// Exactly 1 Verify for noteC2 and 1 Verify for accC.
-	assert.Equal(t, int64(2), counter.verifies.Load())
+	assert.Equal(t, int64(2), verifies.Load())
 	activeC, ok := nodeB.view.ActiveNote(string(certC.SubjectKeyId))
 	require.True(t, ok)
 	assert.Equal(t, uint64(2), activeC.Epoch())
@@ -946,8 +944,7 @@ func TestControlReconcilers_SelfAccusationTriggersRebuttalWithSingleVerify(t *te
 	pairNodes(t, nodeA, certA, privA, commA, nodeB, certB, privB, commB)
 
 	initialEpoch := nodeB.view.SelfNote().Epoch()
-	counter := &countingCrypto{inner: nodeB.cs}
-	nodeB.cs = counter
+	verifies := countVerify(nodeB)
 
 	selfAcc := discovery.AccusationFromPb(signTestPbAccusation(t, privA, certA.SubjectKeyId, certB.SubjectKeyId, initialEpoch, 1))
 	hooks := nodeB.defaultControlReconcilerHooks()
@@ -956,7 +953,7 @@ func TestControlReconcilers_SelfAccusationTriggersRebuttalWithSingleVerify(t *te
 	require.NoError(t, hooks.AccDetector.ValidateItem(ctx, selfAcc))
 	require.NoError(t, hooks.AccApplier(ctx, selfAcc))
 
-	assert.Equal(t, int64(1), counter.verifies.Load())
+	assert.Equal(t, int64(1), verifies.Load())
 	assert.Greater(t, nodeB.view.SelfNote().Epoch(), initialEpoch, "self accusation must trigger rebuttal epoch bump")
 }
 

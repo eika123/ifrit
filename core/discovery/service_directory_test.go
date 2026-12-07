@@ -24,12 +24,7 @@ type testServiceSigner struct {
 }
 
 func (s *testServiceSigner) Sign(content []byte) ([]byte, []byte, error) {
-	hash := crypto.HashContent(content)
-	r, sigS, err := ecdsa.Sign(rand.Reader, s.priv, hash)
-	if err != nil {
-		return nil, nil, err
-	}
-	return r.Bytes(), sigS.Bytes(), nil
+	return crypto.Sign(s.priv, content)
 }
 
 func genTestServicePeer(t *testing.T, idx int) (*Peer, *testServiceSigner) {

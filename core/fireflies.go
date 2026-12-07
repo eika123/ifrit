@@ -3,11 +3,15 @@ package core
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"net"
 	"time"
 
 	"github.com/eika123/ifrit/core/discovery"
+	"github.com/eika123/ifrit/crypto"
 	pb "github.com/eika123/ifrit/protobuf"
+	"github.com/golang/protobuf/proto"
 	log "github.com/inconshreveable/log15"
 )
 
@@ -155,7 +159,6 @@ func (n *Node) getGossipTimeout() time.Duration {
 // /////////////////// Failure detector module /////////////////////////////
 type failureDetector struct {
 	ps             pingService
-	cs             cryptoService
 	maxFailedPings uint32
 }
 
@@ -164,13 +167,11 @@ type pingService interface {
 	Ping(string, *pb.Ping) (*pb.Pong, error)
 	Start()
 	Stop()
-	SetFingerprintsProvider(func() Fingerprints)
 }
 
-func newFd(ps pingService, cs cryptoService, maxPing uint32) *failureDetector {
+func newFd(ps pingService, maxPing uint32) *failureDetector {
 	return &failureDetector{
 		ps:             ps,
-		cs:             cs,
 		maxFailedPings: maxPing,
 	}
 }
@@ -186,7 +187,7 @@ func (fd *failureDetector) validPong(pong *pb.Pong, pingMsg *pb.Ping, dest *disc
 	}
 
 	content := PongContent(pong.GetNonce(), pong.GetFingerprintData(), pong.GetFingerprintAccusations(), pong.GetFingerprintView(), pong.GetFingerprintServices())
-	return fd.cs.Verify(content, sign.GetR(), sign.GetS(), dest.PublicKey())
+	return crypto.Verify(content, sign.GetR(), sign.GetS(), dest.PublicKey())
 }
 
 func (fd *failureDetector) probe(dest *discovery.Peer) error {
@@ -238,3 +239,176 @@ func genNonce() []byte {
 }
 
 ///////////////////////////////////////////////////////////////////////
+
+// udpBufferSize defines the maximum UDP receive buffer size for ping/pong datagrams.
+// Set to 4096 bytes to accommodate large P-521 ECDSA signatures, nonces, and framed fingerprints
+// without risking packet truncation.
+const udpBufferSize = 4096
+
+// Fingerprints bundles the four 8-byte store fingerprints piggybacked on UDP Pong replies.
+type Fingerprints struct {
+	Data        []byte
+	Accusations []byte
+	View        []byte
+	Services    []byte
+}
+
+type pingServer struct {
+	conn *net.UDPConn
+
+	exitChan  chan bool
+	pauseChan chan time.Duration
+
+	signer
+	timeout time.Duration
+
+	fpProvider func() Fingerprints
+}
+
+func newPingServer(s signer, conn *net.UDPConn, timeout time.Duration, fpProvider func() Fingerprints) (*pingServer, error) {
+	if timeout <= 0 {
+		timeout = time.Second * 5
+	}
+	return &pingServer{
+		conn:       conn,
+		exitChan:   make(chan bool, 1),
+		pauseChan:  make(chan time.Duration, 1),
+		signer:     s,
+		timeout:    timeout,
+		fpProvider: fpProvider,
+	}, nil
+}
+
+func (us *pingServer) Ping(addr string, p *pb.Ping) (*pb.Pong, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+
+	c, err := net.DialUDP("udp", nil, udpAddr)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(us.timeout))
+
+	data, err := proto.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = c.Write(data)
+	if err != nil {
+		return nil, err
+	}
+
+	bytes := make([]byte, udpBufferSize)
+
+	n, err := c.Read(bytes)
+	if err != nil {
+		return nil, err
+	}
+
+	pong := &pb.Pong{}
+
+	err = proto.Unmarshal(bytes[:n], pong)
+	if err != nil {
+		return nil, err
+	}
+
+	return pong, nil
+}
+
+func (us *pingServer) Start() {
+	bytes := make([]byte, udpBufferSize)
+	for {
+		select {
+		case d := <-us.pauseChan:
+			time.Sleep(d)
+		case <-us.exitChan:
+			return
+		default:
+			n, addr, err := us.conn.ReadFrom(bytes)
+			if err != nil {
+				log.Error(err.Error())
+				continue
+			}
+
+			var ping pb.Ping
+			if err := proto.Unmarshal(bytes[:n], &ping); err != nil {
+				log.Error("failed to unmarshal ping", "err", err)
+				continue
+			}
+
+			fps := us.getFingerprints()
+			content := PongContent(ping.GetNonce(), fps.Data, fps.Accusations, fps.View, fps.Services)
+			r, s, err := us.Sign(content)
+			if err != nil {
+				log.Error(err.Error())
+				continue
+			}
+
+			pong := &pb.Pong{
+				Nonce: ping.GetNonce(),
+				Signature: &pb.Signature{
+					R: r,
+					S: s,
+				},
+				FingerprintData:        fps.Data,
+				FingerprintAccusations: fps.Accusations,
+				FingerprintView:        fps.View,
+				FingerprintServices:    fps.Services,
+			}
+
+			resp, err := proto.Marshal(pong)
+			if err != nil {
+				log.Error(err.Error())
+				continue
+			}
+
+			us.conn.SetWriteDeadline(time.Now().Add(time.Second * 3))
+			_, err = us.conn.WriteTo(resp, addr)
+			if err != nil {
+				log.Error(err.Error())
+				continue
+			}
+		}
+	}
+}
+
+func (us *pingServer) getFingerprints() Fingerprints {
+	if us.fpProvider != nil {
+		return us.fpProvider()
+	}
+	return Fingerprints{}
+}
+
+func (us *pingServer) Pause(d time.Duration) {
+	us.pauseChan <- d
+}
+
+func (us *pingServer) Stop() {
+	close(us.exitChan)
+	us.conn.Close()
+}
+
+func appendFramed(dst []byte, field []byte) []byte {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(field)))
+	dst = append(dst, lenBuf[:]...)
+	return append(dst, field...)
+}
+
+// PongContent returns the canonical serialized semantic content of a Pong message
+// (nonce, fingerprint_data, fingerprint_accusations, fingerprint_view, and fingerprint_services)
+// using length-prefixed framing to prevent field-boundary shifting attacks.
+func PongContent(nonce []byte, fpData []byte, fpAcc []byte, fpView []byte, fpServices []byte) []byte {
+	totalLen := 4*5 + len(nonce) + len(fpData) + len(fpAcc) + len(fpView) + len(fpServices)
+	content := make([]byte, 0, totalLen)
+	content = appendFramed(content, nonce)
+	content = appendFramed(content, fpData)
+	content = appendFramed(content, fpAcc)
+	content = appendFramed(content, fpView)
+	content = appendFramed(content, fpServices)
+	return content
+}

@@ -8,15 +8,24 @@ package core
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/discovery"
+	"github.com/eika123/ifrit/crypto"
 	pb "github.com/eika123/ifrit/protobuf"
 	log "github.com/inconshreveable/log15"
 )
+
+func (n *Node) verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
+	if n != nil && n.testutils != nil && n.testutils.verifyFn != nil {
+		return n.testutils.verifyFn(data, r, s, pub)
+	}
+	return crypto.Verify(data, r, s, pub)
+}
 
 func (n *Node) validateCertItem(item *discovery.Certificate) (*x509.Certificate, error) {
 	if item == nil || len(item.Raw()) == 0 {
@@ -427,7 +436,7 @@ func (n *Node) verifySignedItem(item signedControlItem, signer *discovery.Peer) 
 	}
 
 	r, s := item.Signature()
-	if !n.cs.Verify(content, r, s, signer.PublicKey()) {
+	if !n.verify(content, r, s, signer.PublicKey()) {
 		return errInvalidSignature
 	}
 
@@ -449,7 +458,7 @@ func (n *Node) Verify(r, s, content []byte, id string) bool {
 		return false
 	}
 
-	return n.cs.Verify(content, r, s, peer.PublicKey())
+	return n.verify(content, r, s, peer.PublicKey())
 }
 
 func (n *Node) livePeerLookup(id string) (*discovery.Peer, bool) {
@@ -478,7 +487,7 @@ func (n *Node) validateServiceNote(note *discovery.ServiceNote) error {
 	if peer == nil {
 		return errNoPeer
 	}
-	if !n.cs.Verify(note.UnsignedBytes(), r, s, peer.PublicKey()) {
+	if !n.verify(note.UnsignedBytes(), r, s, peer.PublicKey()) {
 		return errInvalidSignature
 	}
 	return nil
@@ -504,7 +513,7 @@ func (n *Node) validateServiceAccusation(acc *discovery.ServiceAccusation) error
 	if accuser == nil {
 		return errNoPeer
 	}
-	if !n.cs.Verify(acc.UnsignedBytes(), r, s, accuser.PublicKey()) {
+	if !n.verify(acc.UnsignedBytes(), r, s, accuser.PublicKey()) {
 		return errInvalidSignature
 	}
 	return nil

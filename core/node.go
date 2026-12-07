@@ -95,13 +95,20 @@ type Node struct {
 
 	fd *failureDetector
 
-	comm       commService
-	announceFn func(context.Context, string, *pb.AnnounceRequest) (*pb.AnnounceResponse, error)
-	cs         cryptoService
-	idCatalog  NodeIdentityCatalog
+	comm      commService
+	cs        signer
+	idCatalog NodeIdentityCatalog
+
+	// testutils is nil in production and only populated by unit tests.
+	testutils *nodeTestutils
 
 	useViz bool
 	viz    *viz
+}
+
+type nodeTestutils struct {
+	announceFn func(context.Context, string, *pb.AnnounceRequest) (*pb.AnnounceResponse, error)
+	verifyFn   func(data, r, s []byte, pub *ecdsa.PublicKey) bool
 }
 
 type commService interface {
@@ -126,23 +133,14 @@ type NodeIdentityCatalog interface {
 	Trusted() bool
 }
 
-type cryptoService interface {
-	Verify([]byte, []byte, []byte, *ecdsa.PublicKey) bool
+type signer interface {
 	Sign([]byte) ([]byte, []byte, error)
 }
 
-func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs cryptoService, opts ...Options) (*Node, error) {
+func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs signer, opts ...Options) (*Node, error) {
 	cfg := DefaultOptions()
 	if len(opts) > 0 {
 		cfg = opts[0].withDefaults()
-	}
-
-	if ps == nil {
-		udpSrv, err := NewUdpServer(cs, cfg.UDPConn, cfg.PingTimeout)
-		if err != nil {
-			return nil, err
-		}
-		ps = udpSrv
 	}
 
 	viewStores, err := newControlViewStores(cfg)
@@ -184,7 +182,6 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 		entryAddrs:             append([]string(nil), cfg.EntryAddrs...),
 		ringsPingedPerInterval: perInterval,
 
-		fd:        newFd(ps, cs, cfg.PingLimit),
 		idCatalog: idCatalog,
 		cs:        cs,
 		comm:      comm,
@@ -201,6 +198,16 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 		// Visualizer specific
 		useViz: cfg.UseViz,
 	}
+
+	if ps == nil {
+		udpSrv, err := newPingServer(cs, cfg.UDPConn, cfg.PingTimeout, n.Fingerprints)
+		if err != nil {
+			closeViewOnErr()
+			return nil, err
+		}
+		ps = udpSrv
+	}
+	n.fd = newFd(ps, cfg.PingLimit)
 
 	syncCtx, syncCancel := context.WithCancel(context.Background())
 	n.syncCtx = syncCtx
@@ -220,8 +227,6 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 		closeViewOnErr()
 		return nil, err
 	}
-
-	ps.SetFingerprintsProvider(n.Fingerprints)
 
 	// Hydrate in-memory Tier-2 state (viewStore, liveStore, activeNotes, activeAccusations,
 	// ServiceDirectory) from persisted Tier-1 control stores in causal dependency order.
@@ -367,7 +372,7 @@ func (n *Node) hydrateFromControlStores() error {
 		for _, sn := range svcNotes {
 			if n.self != nil && sn.Id() == n.self.Id {
 				r, s := sn.Signature()
-				if len(r) == 0 || len(s) == 0 || !n.cs.Verify(sn.UnsignedBytes(), r, s, n.self.PublicKey()) {
+				if len(r) == 0 || len(s) == 0 || !n.verify(sn.UnsignedBytes(), r, s, n.self.PublicKey()) {
 					continue
 				}
 			} else if err := n.validateServiceNote(sn); err != nil {

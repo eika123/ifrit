@@ -526,16 +526,21 @@ func (suite *HandlerTestSuite) TestSelfAccusationRebuttalTelemetryFlow() {
 	_, prev := node.view.MyRingNeighbours(ringNum)
 	require.NotNil(suite.T(), prev, "predecessor must exist on ring")
 
-	originalAnnounceFn := node.announceFn
+	var originalAnnounceFn func(context.Context, string, *proto.AnnounceRequest) (*proto.AnnounceResponse, error)
+	if node.testutils != nil {
+		originalAnnounceFn = node.testutils.announceFn
+	}
 	defer func() {
-		node.announceFn = originalAnnounceFn
+		if node.testutils != nil {
+			node.testutils.announceFn = originalAnnounceFn
+		}
 	}()
 
 	var gossipedStates []*proto.AnnounceRequest
-	node.announceFn = func(_ context.Context, _ string, m *proto.AnnounceRequest) (*proto.AnnounceResponse, error) {
+	setTestAnnounceFn(node, func(_ context.Context, _ string, m *proto.AnnounceRequest) (*proto.AnnounceResponse, error) {
 		gossipedStates = append(gossipedStates, m)
 		return &proto.AnnounceResponse{}, nil
-	}
+	})
 
 	currentNote := node.view.SelfNote()
 	require.NotNil(suite.T(), currentNote)

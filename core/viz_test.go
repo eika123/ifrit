@@ -12,11 +12,10 @@ import (
 
 type dummyPingService struct{}
 
-func (d *dummyPingService) Pause(time.Duration)                         {}
-func (d *dummyPingService) Ping(string, *pb.Ping) (*pb.Pong, error)     { return nil, nil }
-func (d *dummyPingService) Start()                                      {}
-func (d *dummyPingService) Stop()                                       {}
-func (d *dummyPingService) SetFingerprintsProvider(func() Fingerprints) {}
+func (d *dummyPingService) Pause(time.Duration)                     {}
+func (d *dummyPingService) Ping(string, *pb.Ping) (*pb.Pong, error) { return nil, nil }
+func (d *dummyPingService) Start()                                  {}
+func (d *dummyPingService) Stop()                                   {}
 
 func TestVizShutdownHandler(t *testing.T) {
 	// Uninitialized node -> returns 500

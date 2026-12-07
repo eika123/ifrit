@@ -2,18 +2,15 @@ package identity
 
 import (
 	"crypto/ecdsa"
-	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/eika123/ifrit/crypto"
 	"github.com/eika123/ifrit/crypto/pki"
-	log "github.com/inconshreveable/log15"
 )
 
 var (
@@ -178,28 +175,10 @@ func (id *Identity) ContactList() []*x509.Certificate {
 
 // Verify validates an ECDSA signature over data using pub.
 func (id *Identity) Verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
-	if pub == nil {
-		log.Error("Peer had no publicKey")
-		return false
-	}
-
-	var rInt, sInt big.Int
-	b := crypto.HashContent(data)
-
-	rInt.SetBytes(r)
-	sInt.SetBytes(s)
-
-	return ecdsa.Verify(pub, b, &rInt, &sInt)
+	return crypto.Verify(data, r, s, pub)
 }
 
 // Sign computes the SHA-256 digest and ECDSA signs data using the Identity private key.
 func (id *Identity) Sign(data []byte) ([]byte, []byte, error) {
-	hash := crypto.HashContent(data)
-
-	r, s, err := ecdsa.Sign(rand.Reader, id.priv, hash)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return r.Bytes(), s.Bytes(), nil
+	return crypto.Sign(id.priv, data)
 }

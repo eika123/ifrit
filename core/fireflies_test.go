@@ -5,6 +5,8 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
+	"math/rand"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -22,46 +24,41 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type recordingPingServer struct {
-	pingStub
-	fpProvider func() Fingerprints
-}
-
-func (r *recordingPingServer) SetFingerprintsProvider(f func() Fingerprints) {
-	r.fpProvider = f
-}
-
 func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
 	priv, err := genKeys()
 	require.NoError(t, err)
 
 	cert := genCert(priv, 1)
-	ps := &recordingPingServer{}
 	cs := &cryptoStub{priv: priv}
 
-	n, err := NewNode(&commStub{}, ps, &cmStub{cert: cert}, cs)
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	require.NoError(t, err)
 
-	require.NotNil(t, ps.fpProvider, "fingerprint provider should be registered")
+	n, err := NewNode(&commStub{}, nil, &cmStub{cert: cert}, cs, Options{UDPConn: conn})
+	require.NoError(t, err)
+	go n.fd.ps.Start()
+	defer n.fd.ps.Stop()
 
 	// View fingerprint reflects initial view
-	initialFPS := ps.fpProvider()
-	require.Len(t, initialFPS.View, 8)
-	assert.Equal(t, uint64(n.ViewFingerprint()), binary.BigEndian.Uint64(initialFPS.View))
+	pong1, err := n.fd.ps.Ping(conn.LocalAddr().String(), &pb.Ping{Nonce: []byte("n1")})
+	require.NoError(t, err)
+	require.Len(t, pong1.GetFingerprintView(), 8)
+	assert.Equal(t, uint64(n.ViewFingerprint()), binary.BigEndian.Uint64(pong1.GetFingerprintView()))
 
 	// Initial empty accusation set -> accusation fingerprint 0
-	require.Len(t, initialFPS.Accusations, 8)
-	assert.Equal(t, uint64(0), binary.BigEndian.Uint64(initialFPS.Accusations))
+	require.Len(t, pong1.GetFingerprintAccusations(), 8)
+	assert.Equal(t, uint64(0), binary.BigEndian.Uint64(pong1.GetFingerprintAccusations()))
 
 	// Add an accusation to the view
 	err = n.view.AddAccusation("accusedNode", "accuserNode", 1, 1, []byte("r"), []byte("s"))
 	require.NoError(t, err)
 
-	// Accusation fingerprint in provider must now reflect the new accusation
-	updatedAccFP := ps.fpProvider().Accusations
-	require.Len(t, updatedAccFP, 8)
-	assert.NotEqual(t, initialFPS.Accusations, updatedAccFP)
-	assert.Equal(t, uint64(n.AccusationFingerprint()), binary.BigEndian.Uint64(updatedAccFP))
+	// Accusation fingerprint in Pong must now reflect the new accusation
+	pong2, err := n.fd.ps.Ping(conn.LocalAddr().String(), &pb.Ping{Nonce: []byte("n2")})
+	require.NoError(t, err)
+	require.Len(t, pong2.GetFingerprintAccusations(), 8)
+	assert.NotEqual(t, pong1.GetFingerprintAccusations(), pong2.GetFingerprintAccusations())
+	assert.Equal(t, uint64(n.AccusationFingerprint()), binary.BigEndian.Uint64(pong2.GetFingerprintAccusations()))
 }
 
 func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
@@ -69,19 +66,20 @@ func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
 	require.NoError(t, err)
 
 	cert := genCert(priv, 1)
-
-	ps := &recordingPingServer{}
 	cs := &cryptoStub{priv: priv}
 
-	n, err := NewNode(&commStub{}, ps, &cmStub{cert: cert}, cs)
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	require.NoError(t, err)
-	defer n.Stop()
 
-	require.NotNil(t, ps.fpProvider, "fingerprint provider should be registered")
+	n, err := NewNode(&commStub{}, nil, &cmStub{cert: cert}, cs, Options{UDPConn: conn})
+	require.NoError(t, err)
+	go n.fd.ps.Start()
+	defer n.fd.ps.Stop()
 
 	// Initially, no data reconciler registered -> canonical 8-byte zero fingerprint
-	initialDataFP := ps.fpProvider().Data
-	assert.Equal(t, make([]byte, 8), initialDataFP, "data fingerprint should be canonical 8-byte zero when no data reconciler is registered")
+	pong1, err := n.fd.ps.Ping(conn.LocalAddr().String(), &pb.Ping{Nonce: []byte("n1")})
+	require.NoError(t, err)
+	assert.Equal(t, make([]byte, 8), pong1.GetFingerprintData(), "data fingerprint should be canonical 8-byte zero when no data reconciler is registered")
 
 	// Register a typed reconcilable data store with items
 	hasher := digestmaps.MustDefaultHasher[string]()
@@ -93,11 +91,11 @@ func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
 
 	RegisterDataStore(n, store)
 
-	// Data fingerprint in ping server provider must now reflect the store's fingerprint
-	updatedDataFP := ps.fpProvider().Data
-	require.Len(t, updatedDataFP, 8)
-	expectedFP := store.Fingerprint()
-	assert.Equal(t, uint64(expectedFP), binary.BigEndian.Uint64(updatedDataFP))
+	// Data fingerprint in Pong must now reflect the store's fingerprint
+	pong2, err := n.fd.ps.Ping(conn.LocalAddr().String(), &pb.Ping{Nonce: []byte("n2")})
+	require.NoError(t, err)
+	require.Len(t, pong2.GetFingerprintData(), 8)
+	assert.Equal(t, uint64(store.Fingerprint()), binary.BigEndian.Uint64(pong2.GetFingerprintData()))
 }
 
 func TestNode_AdversarySuppressesRebuttal(t *testing.T) {
@@ -110,7 +108,7 @@ func TestNode_AdversarySuppressesRebuttal(t *testing.T) {
 
 	n, err := NewNode(comm, &pingStub{}, &cmStub{cert: cert}, cs)
 	require.NoError(t, err)
-	n.announceFn = comm.Announce
+	setTestAnnounceFn(n, comm.Announce)
 
 	// Add a live neighbor
 	p, _, err := createTestPeer()
@@ -244,7 +242,7 @@ func TestNode_AdversaryMutatesOutboundGossip(t *testing.T) {
 
 	n, err := NewNode(comm, &pingStub{}, &cmStub{cert: cert}, cs)
 	require.NoError(t, err)
-	n.announceFn = comm.Announce
+	setTestAnnounceFn(n, comm.Announce)
 	defer n.Stop()
 
 	p, _, err := createTestPeer()
@@ -512,10 +510,9 @@ type mockPingService struct {
 	customPong func(p *pb.Ping) (*pb.Pong, error)
 }
 
-func (s *mockPingService) Pause(time.Duration)                         {}
-func (s *mockPingService) Start()                                      {}
-func (s *mockPingService) Stop()                                       {}
-func (s *mockPingService) SetFingerprintsProvider(func() Fingerprints) {}
+func (s *mockPingService) Pause(time.Duration) {}
+func (s *mockPingService) Start()              {}
+func (s *mockPingService) Stop()               {}
 
 func (s *mockPingService) Ping(addr string, p *pb.Ping) (*pb.Pong, error) {
 	if s.customPong != nil {
@@ -547,7 +544,7 @@ func setupFDTest(t *testing.T) (*failureDetector, *mockPingService, *cryptoStub,
 	require.NoError(t, err)
 
 	ps := &mockPingService{}
-	fd := newFd(ps, cs, 3)
+	fd := newFd(ps, 3)
 	return fd, ps, cs, destPeer
 }
 
@@ -741,4 +738,103 @@ func TestFailureDetector_ProbeInvalidSignatureThreshold(t *testing.T) {
 	err := fd.probe(destPeer)
 	assert.Equal(t, errDead, err)
 	assert.Equal(t, uint32(3), destPeer.NumPing())
+}
+
+type recordingSigner struct {
+	mu         sync.Mutex
+	lastSigned []byte
+}
+
+func (d *recordingSigner) Sign(data []byte) ([]byte, []byte, error) {
+	d.mu.Lock()
+	d.lastSigned = append([]byte(nil), data...)
+	d.mu.Unlock()
+	return []byte("dummy-r"), []byte("dummy-s"), nil
+}
+
+func (d *recordingSigner) last() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]byte(nil), d.lastSigned...)
+}
+
+func TestUDPServer_PongCarriesFingerprint(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	require.NoError(t, err)
+
+	expectedFPData := []byte{0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0x12, 0x34}
+	expectedFPAcc := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	expectedFPView := []byte{0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10}
+	expectedFPServices := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+
+	var fpMu sync.RWMutex
+	dynamicFP := Fingerprints{
+		Data:        expectedFPData,
+		Accusations: expectedFPAcc,
+		View:        expectedFPView,
+		Services:    expectedFPServices,
+	}
+
+	signer := &recordingSigner{}
+	server, err := newPingServer(signer, conn, time.Second*2, func() Fingerprints {
+		fpMu.RLock()
+		defer fpMu.RUnlock()
+		return dynamicFP
+	})
+	require.NoError(t, err)
+
+	go server.Start()
+	defer server.Stop()
+
+	nonce := make([]byte, 32)
+	_, err = rand.Read(nonce)
+	require.NoError(t, err)
+
+	ping := &pb.Ping{Nonce: nonce}
+	pong, err := server.Ping(conn.LocalAddr().String(), ping)
+	require.NoError(t, err)
+
+	assert.Equal(t, nonce, pong.GetNonce())
+	assert.Equal(t, []byte("dummy-r"), pong.GetSignature().GetR())
+	assert.Equal(t, []byte("dummy-s"), pong.GetSignature().GetS())
+	assert.Equal(t, expectedFPData, pong.GetFingerprintData())
+	assert.Equal(t, expectedFPAcc, pong.GetFingerprintAccusations())
+	assert.Equal(t, expectedFPView, pong.GetFingerprintView())
+	assert.Equal(t, expectedFPServices, pong.GetFingerprintServices())
+	assert.Equal(t, PongContent(nonce, expectedFPData, expectedFPAcc, expectedFPView, expectedFPServices), signer.last(), "signature must cover PongContent(nonce, fpData, fpAcc, fpView, fpServices)")
+
+	// Verify dynamic provider updates are reflected on subsequent pings without races.
+	fpMu.Lock()
+	dynamicFP = Fingerprints{
+		Data:        []byte{1, 2, 3, 4, 5, 6, 7, 8},
+		Accusations: []byte{8, 7, 6, 5, 4, 3, 2, 1},
+		View:        []byte{9, 9, 9, 9, 9, 9, 9, 9},
+	}
+	fpMu.Unlock()
+	pong2, err := server.Ping(conn.LocalAddr().String(), ping)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3, 4, 5, 6, 7, 8}, pong2.GetFingerprintData())
+
+	fpMu.Lock()
+	dynamicFP.Data = []byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11}
+	fpMu.Unlock()
+	pong3, err := server.Ping(conn.LocalAddr().String(), ping)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11}, pong3.GetFingerprintData())
+}
+
+func TestPongContent_FieldBoundaryShifting(t *testing.T) {
+	nonce := []byte("test-nonce-12345678901234567890")
+	val := []byte("boundary-test")
+
+	// Shift bytes between fpData, fpAcc, fpView, and fpServices:
+	c1 := PongContent(nonce, val, nil, nil, nil)
+	c2 := PongContent(nonce, nil, val, nil, nil)
+	c3 := PongContent(nonce, nil, nil, val, nil)
+	c4 := PongContent(nonce, nil, nil, nil, val)
+
+	assert.NotEqual(t, c1, c2, "framed PongContent must prevent field-boundary shifting between fpData and fpAcc")
+	assert.NotEqual(t, c1, c3, "framed PongContent must prevent field-boundary shifting between fpData and fpView")
+	assert.NotEqual(t, c2, c3, "framed PongContent must prevent field-boundary shifting between fpAcc and fpView")
+	assert.NotEqual(t, c3, c4, "framed PongContent must prevent field-boundary shifting between fpView and fpServices")
 }

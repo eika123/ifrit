@@ -102,8 +102,8 @@ func (n *Node) newAnnounceResponse() *pb.AnnounceResponse {
 }
 
 func (n *Node) announce(ctx context.Context, addr string, req *pb.AnnounceRequest) (*pb.AnnounceResponse, error) {
-	if n.announceFn != nil {
-		return n.announceFn(ctx, addr, req)
+	if n.testutils != nil && n.testutils.announceFn != nil {
+		return n.testutils.announceFn(ctx, addr, req)
 	}
 	cc, err := n.comm.ClientConn(addr)
 	if err != nil {

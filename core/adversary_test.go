@@ -114,10 +114,12 @@ func TestAdversarialPolicy_EndToEndRebuttalDispatch(t *testing.T) {
 	node := &Node{
 		view: v,
 		comm: comm,
-		announceFn: func(_ context.Context, addr string, msg *pb.AnnounceRequest) (*pb.AnnounceResponse, error) {
-			sentMsgs = append(sentMsgs, msg)
-			addrs = append(addrs, addr)
-			return &pb.AnnounceResponse{}, nil
+		testutils: &nodeTestutils{
+			announceFn: func(_ context.Context, addr string, msg *pb.AnnounceRequest) (*pb.AnnounceResponse, error) {
+				sentMsgs = append(sentMsgs, msg)
+				addrs = append(addrs, addr)
+				return &pb.AnnounceResponse{}, nil
+			},
 		},
 	}
 

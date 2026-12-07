@@ -11,6 +11,7 @@ import (
 
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/core/internal/testutil"
+	"github.com/eika123/ifrit/crypto"
 	proto "github.com/eika123/ifrit/protobuf"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/credentials"
@@ -772,18 +773,27 @@ func (suite *HandlerTestSuite) TestValidateCtx() {
 	}
 }
 
-type countingCrypto struct {
-	inner    cryptoService
-	verifies atomic.Int64
+func countVerify(n *Node) *atomic.Int64 {
+	var count atomic.Int64
+	if n.testutils == nil {
+		n.testutils = &nodeTestutils{}
+	}
+	prev := n.testutils.verifyFn
+	n.testutils.verifyFn = func(data, r, s []byte, pub *ecdsa.PublicKey) bool {
+		count.Add(1)
+		if prev != nil {
+			return prev(data, r, s, pub)
+		}
+		return crypto.Verify(data, r, s, pub)
+	}
+	return &count
 }
 
-func (c *countingCrypto) Verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
-	c.verifies.Add(1)
-	return c.inner.Verify(data, r, s, pub)
-}
-
-func (c *countingCrypto) Sign(data []byte) ([]byte, []byte, error) {
-	return c.inner.Sign(data)
+func setTestAnnounceFn(n *Node, fn func(context.Context, string, *proto.AnnounceRequest) (*proto.AnnounceResponse, error)) {
+	if n.testutils == nil {
+		n.testutils = &nodeTestutils{}
+	}
+	n.testutils.announceFn = fn
 }
 
 func (suite *HandlerTestSuite) TestVerifySignedMessage_ConcurrentRaceFree() {
@@ -813,8 +823,7 @@ func (suite *HandlerTestSuite) TestAccusation_DeferredPromotionSkipsRedundantVer
 	succ, _ := node.view.MyRingNeighbours(1)
 	require.NotNil(suite.T(), succ)
 
-	counter := &countingCrypto{inner: node.cs}
-	node.cs = counter
+	verifies := countVerify(node)
 
 	node.view.ClearTestNote(succ)
 	accEpoch := uint64(2)
@@ -822,13 +831,13 @@ func (suite *HandlerTestSuite) TestAccusation_DeferredPromotionSkipsRedundantVer
 
 	// 1. Ingest accusation before succ's note arrives: verified once on ingress.
 	node.mergeAccusations([]*proto.Accusation{acc})
-	require.Equal(suite.T(), int64(1), counter.verifies.Load())
+	require.Equal(suite.T(), int64(1), verifies.Load())
 	require.False(suite.T(), node.view.IsAccused(succ))
 
 	// 2. Succ's note arrives and triggers promotePendingAccusationsForPeer:
 	// only the note itself should be verified (1 verify), 0 extra verifies for the accusation.
 	succNote := testutil.NewNote(succ.Id, accEpoch, math.MaxUint32, suite.privMap[succ.Id])
 	require.NoError(suite.T(), node.evalNote(succNote))
-	require.Equal(suite.T(), int64(2), counter.verifies.Load())
+	require.Equal(suite.T(), int64(2), verifies.Load())
 	require.True(suite.T(), node.view.IsAccused(succ))
 }

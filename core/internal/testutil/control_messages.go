@@ -2,7 +2,6 @@ package testutil
 
 import (
 	"crypto/ecdsa"
-	"crypto/rand"
 
 	"github.com/eika123/ifrit/crypto"
 	pb "github.com/eika123/ifrit/protobuf"
@@ -23,14 +22,13 @@ func NewNote(id string, epoch uint64, mask uint32, priv *ecdsa.PrivateKey) *pb.N
 	if err != nil {
 		panic(err)
 	}
-	hash := crypto.HashContent(b)
-	r, s, err := ecdsa.Sign(rand.Reader, priv, hash)
+	r, s, err := crypto.Sign(priv, b)
 	if err != nil {
 		panic(err)
 	}
 	noteMsg.Signature = &pb.Signature{
-		R: r.Bytes(),
-		S: s.Bytes(),
+		R: r,
+		S: s,
 	}
 	return noteMsg
 }
@@ -60,14 +58,13 @@ func NewAccusation(epoch uint64, accused, accuser string, ringNum uint32, priv *
 	if err != nil {
 		panic(err)
 	}
-	hash := crypto.HashContent(b)
-	r, s, err := ecdsa.Sign(rand.Reader, priv, hash)
+	r, s, err := crypto.Sign(priv, b)
 	if err != nil {
 		panic(err)
 	}
 	accMsg.Signature = &pb.Signature{
-		R: r.Bytes(),
-		S: s.Bytes(),
+		R: r,
+		S: s,
 	}
 	return accMsg
 }
