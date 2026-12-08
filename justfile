@@ -48,6 +48,11 @@ tidy:
     go mod tidy
     go mod tidy -C scripts/diagrammers
 
+
+[group('development')]
+deprecated:
+    go list -m -u all | grep -i deprecated
+
 # Run tests with coverage (ignores testutil and protobuf packages)
 # Usage: just cover [exclude_examples=true] [exclude_experiments=true]
 [group('development')]
