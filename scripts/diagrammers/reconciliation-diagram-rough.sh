@@ -3,6 +3,8 @@ set -euo pipefail
 
 LAYOUT="elk"
 SKETCH=true
+NESTED=false
+DIRECTION="right"
 
 # excludes reconcile/proto and protobuf
 EXCLUDE_PROTO=false
@@ -17,6 +19,9 @@ Options:
   -l, --layout ENGINE   D2 layout engine: dagre, elk, or tala (default: $LAYOUT)
   -e, --excludeproto    Excludes reconcile/proto and protobuf packages
       --sketch[=BOOL]   Render in sketch mode (default: $SKETCH)
+  -n, --nested          Group subpackages into nested D2 containers (default: $NESTED)
+      --flat            Use flat package nodes instead of nested containers
+  -d  --direction       direction of flow: (left, right, up, down)
   -h, --help            Show this help message
 EOF
 }
@@ -35,6 +40,18 @@ while [[ $# -gt 0 ]]; do
       LAYOUT="${1#*=}"
       shift
       ;;
+    -d|--direction)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "Error: $1 requires an argument." >&2
+        exit 1
+      fi
+      DIRECTION="$2"
+      shift 2
+      ;;
+    -d=*|--direction=*)
+      DIRECTION="${1#*=}"
+      shift
+      ;;
     -e|--excludeproto)
       EXCLUDE_PROTO=true
       shift
@@ -45,6 +62,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sketch=*)
       SKETCH="${1#*=}"
+      shift
+      ;;
+    -n|--nested)
+      NESTED=true
+      shift
+      ;;
+    --flat)
+      NESTED=false
       shift
       ;;
     -h|--help)
@@ -66,15 +91,20 @@ OUTPUT_PATH="$OUTPUT_DIR/reconciliation-diagram--exclude-proto=${EXCLUDE_PROTO}.
 
 mkdir -p "$OUTPUT_DIR"
 
-EXCLUDES="services,examples,worm,experiments,bootstrap,cmd,ifrit,testutil,reconcile/naive,reconcile/ratelessIBLT,digestmaps/pebblekv,core,core/discovery"
+EXCLUDES="testutil"
 if [[ "$EXCLUDE_PROTO" == true ]]; then
   EXCLUDES="$EXCLUDES,reconcile/proto,protobuf"
+fi
+
+DIAGRAM_ARGS=(--focus reconcile --depth 0 --exclude "$EXCLUDES" --direction "$DIRECTION")
+if [[ "$NESTED" == true ]]; then
+  DIAGRAM_ARGS+=(--nested)
 fi
 
 (
   cd "$REPO_ROOT"
   "$SCRIPT_DIR/go-list-to-diagram.sh" \
-    --exclude "$EXCLUDES" \
+    "${DIAGRAM_ARGS[@]}" \
     > "$OUTPUT_PATH"
 )
 

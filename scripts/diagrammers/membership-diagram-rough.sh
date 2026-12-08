@@ -91,12 +91,12 @@ OUTPUT_PATH="$OUTPUT_DIR/membership-overview--exclude-proto=${EXCLUDE_PROTO}.d2"
 
 mkdir -p "$OUTPUT_DIR"
 
-EXCLUDES="services,examples,worm,experiments,bootstrap,cmd,ifrit,testutil,reconcile/naive,reconcile/ratelessIBLT,digestmaps/pebblekv"
+EXCLUDES="testutil,reconcile/naive,reconcile/ratelessIBLT,digestmaps/pebblekv"
 if [[ "$EXCLUDE_PROTO" == true ]]; then
   EXCLUDES="$EXCLUDES,reconcile/proto,protobuf"
 fi
 
-DIAGRAM_ARGS=(--exclude "$EXCLUDES")
+DIAGRAM_ARGS=(--focus core --depth 0 --exclude "$EXCLUDES")
 if [[ "$NESTED" == true ]]; then
   DIAGRAM_ARGS+=(--nested)
 fi

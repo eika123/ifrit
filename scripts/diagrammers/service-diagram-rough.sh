@@ -168,7 +168,7 @@ OUTPUT_PATH="$OUTPUT_DIR/service-${SERVICE}-overview.d2"
 
 mkdir -p "$OUTPUT_DIR"
 
-EXCLUDES="examples,worm,experiments,bootstrap,cmd,ifrit,testutil,reconcile/naive,reconcile/ratelessIBLT,digestmaps/pebblekv"
+EXCLUDES="testutil,reconcile/naive,reconcile/ratelessIBLT,digestmaps/pebblekv"
 for svc in "${ALL_SERVICES[@]}"; do
   if [[ "$svc" != "$SERVICE" ]]; then
     EXCLUDES="$EXCLUDES,services/$svc"
@@ -190,15 +190,12 @@ if [[ "$CORE_ONLY" == true ]]; then
   EXCLUDES="$EXCLUDES,reconcile"
 fi
 
-DIAGRAM_ARGS=(--exclude "$EXCLUDES")
+DIAGRAM_ARGS=(--focus "services/${SERVICE}" --depth "${DEPTH:-0}" --exclude "$EXCLUDES")
 if [[ "$NESTED" == true ]]; then
   DIAGRAM_ARGS+=(--nested)
 fi
 if [[ -n "$DIRECTION" ]]; then
   DIAGRAM_ARGS+=(--direction "$DIRECTION")
-fi
-if [[ "$DIRECT_ONLY" == true || -n "$DEPTH" ]]; then
-  DIAGRAM_ARGS+=(--focus "services/${SERVICE}" --depth "${DEPTH:-1}")
 fi
 if [[ "$TRED" == true ]]; then
   DIAGRAM_ARGS+=(--tred)
