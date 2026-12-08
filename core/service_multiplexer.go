@@ -91,7 +91,6 @@ type serviceStoreEntry struct {
 	storeName string
 	storeID   string // full reconcile.Mux key: "service/<serviceID>/<storeName>"
 	rec       reconcile.StoreReconciler
-	fpFn      func() []byte
 	peerFPMu  sync.RWMutex
 	peerFP    map[string][]byte // peerID -> last known remote 8-byte fingerprint
 }
@@ -162,7 +161,7 @@ func (n *Node) AccuseServicePeer(serviceID, peerID string, ringNum uint32) error
 // RegisterServiceStoreReconciler mounts rec on the node's reconcile.Mux under
 // "service/<serviceID>/<storeName>" and enables automatic background anti-entropy
 // across the service's RingSuperOverlay.
-func (n *Node) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error {
+func (n *Node) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler) error {
 	if err := discovery.ValidateServiceID(serviceID); err != nil {
 		return err
 	}
@@ -183,7 +182,6 @@ func (n *Node) RegisterServiceStoreReconciler(serviceID, storeName string, rec r
 		storeName: storeName,
 		storeID:   muxStoreID,
 		rec:       rec,
-		fpFn:      fpFn,
 		peerFP:    make(map[string][]byte),
 	})
 	return nil
@@ -238,7 +236,7 @@ func RegisterServiceStore[T any](
 	if err != nil {
 		return err
 	}
-	return n.RegisterServiceStoreReconciler(serviceID, storeName, eng, storeFingerprintFn(store))
+	return n.RegisterServiceStoreReconciler(serviceID, storeName, eng)
 }
 
 func (n *Node) reconcileServiceStores() {
@@ -261,10 +259,7 @@ func (n *Node) reconcileServiceStores() {
 		if len(partners) == 0 {
 			continue
 		}
-		var localFP []byte
-		if entry.fpFn != nil {
-			localFP = entry.fpFn()
-		}
+		localFP := entry.rec.Fingerprint()
 
 		for _, partner := range partners {
 			if len(localFP) > 0 && bytes.Equal(localFP, entry.remoteFP(partner.ID)) {

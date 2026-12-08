@@ -9,26 +9,20 @@ import (
 	"github.com/eika123/ifrit/reconcile"
 )
 
+var zeroFingerprint [8]byte
+
 // FingerprintData returns the canonical 8-byte big-endian fingerprint of the
 // registered data store, or an 8-byte zero slice when no data store is registered.
 func (n *Node) FingerprintData() []byte {
 	n.dataReconcilerMutex.RLock()
-	fingerprintpFn := n.dataStoreFP
+	rec := n.dataStoreReconciler
 	n.dataReconcilerMutex.RUnlock()
-	if fingerprintpFn != nil {
-		return fingerprintpFn()
+	if rec != nil {
+		if fp := rec.Fingerprint(); len(fp) > 0 {
+			return fp
+		}
 	}
-	return make([]byte, 8)
-}
-
-// Fingerprints returns the current 8-byte store fingerprints for UDP Pong replies.
-func (n *Node) Fingerprints() Fingerprints {
-	return Fingerprints{
-		Data:        n.FingerprintData(),
-		Accusations: n.AccusationFingerprintBytes(),
-		View:        n.ViewFingerprintBytes(),
-		Services:    n.ServiceFingerprintBytes(),
-	}
+	return zeroFingerprint[:8:8]
 }
 
 func (n *Node) ServiceFingerprint() digestmaps.DigestSymbol {

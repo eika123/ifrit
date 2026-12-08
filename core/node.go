@@ -73,7 +73,6 @@ type Node struct {
 
 	reconciliationStrategy string
 	dataStoreReconciler    reconcile.StoreReconciler
-	dataStoreFP            func() []byte
 	dataReconcilerMutex    sync.RWMutex
 
 	certReconciler       reconcile.StoreReconciler

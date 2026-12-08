@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -186,7 +185,7 @@ func AttachStore[T any](
 		dpMux = mux
 	}
 
-	if err := ep.RegisterStoreReconciler(storeName, eng, storeFingerprintFn(store)); err != nil {
+	if err := ep.RegisterStoreReconciler(storeName, eng); err != nil {
 		if dpMux != nil {
 			dpMux.UnregisterStore(muxStoreID)
 		}
@@ -198,12 +197,4 @@ func AttachStore[T any](
 		})
 	}
 	return nil
-}
-
-func storeFingerprintFn[T any](store digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) func() []byte {
-	return func() []byte {
-		var buf [8]byte
-		binary.BigEndian.PutUint64(buf[:], uint64(store.Fingerprint()))
-		return buf[:]
-	}
 }

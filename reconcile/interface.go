@@ -75,9 +75,10 @@ type StagedPromotionCoordinator[T any] interface {
 	RunStagedPromotion(fn func(base digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) ([]digestmaps.DigestSymbol, error)) ([]digestmaps.DigestSymbol, error)
 }
 
-// StoreReconciler reconciles a single store with a remote peer at addr and handles
-// inbound reconciliation streams for that store on a Mux.
+// StoreReconciler reconciles a single store with a remote peer at addr, reports the
+// store's current fingerprint, and handles inbound reconciliation streams on a Mux.
 type StoreReconciler interface {
+	Fingerprint() []byte
 	ReconcileWithPeer(ctx context.Context, addr string) (Summary, error)
 	StreamHandler
 }

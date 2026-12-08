@@ -197,7 +197,12 @@ func TestNode_AdversarySuppressesAccusation(t *testing.T) {
 type stubStoreReconciler struct {
 	mu    sync.Mutex
 	addrs []string
+	fp    []byte
 	fn    func(ctx context.Context, addr string) (reconcile.Summary, error)
+}
+
+func (s *stubStoreReconciler) Fingerprint() []byte {
+	return s.fp
 }
 
 func (s *stubStoreReconciler) ReconcileWithPeer(ctx context.Context, addr string) (reconcile.Summary, error) {
@@ -401,7 +406,7 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 	require.NoError(t, err)
 	defer n.Stop()
 
-	store, err := ratelessIBLT.NewReconcilableStore[string](digestmaps.MustDefaultHasher[string]())
+	store, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
 	store.Insert("converged-item")
 	RegisterDataStore(n, store)
@@ -429,6 +434,7 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 		},
 	}
 	dataRec := &stubStoreReconciler{
+		fp: localDataFP,
 		fn: func(context.Context, string) (reconcile.Summary, error) {
 			return reconcile.Summary{RemoteFingerprint: localDataFP}, nil
 		},

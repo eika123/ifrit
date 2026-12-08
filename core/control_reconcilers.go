@@ -482,10 +482,9 @@ func (n *Node) rebuildControlReconcilers(hooks ControlReconcilerHooks) error {
 	return err
 }
 
-func (n *Node) registerStoreReconciler(rec reconcile.StoreReconciler, fingerprintFn func() []byte) {
+func (n *Node) registerStoreReconciler(rec reconcile.StoreReconciler) {
 	n.dataReconcilerMutex.Lock()
 	n.dataStoreReconciler = rec
-	n.dataStoreFP = fingerprintFn
 	n.dataReconcilerMutex.Unlock()
 	if n.reconcileMux != nil && rec != nil {
 		if err := n.reconcileMux.ReplaceStore(storeIDData, rec); err != nil {
@@ -618,14 +617,6 @@ func xorFingerprintBytes(a, b []byte) []byte {
 	return out[:]
 }
 
-func storeFingerprintFn[T any](store digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]) func() []byte {
-	return func() []byte {
-		var buf [8]byte
-		binary.BigEndian.PutUint64(buf[:], uint64(store.Fingerprint()))
-		return buf[:]
-	}
-}
-
 // RegisterReconcilableDataStore binds a ReverseIndexStore[T] and reconcile.ItemCodec[T]
 // as the node's application data store for StoreReconciler gossip.
 // If store implements reconcile.Store[T], its declared Negotiator is used for outbound
@@ -666,7 +657,7 @@ func RegisterReconcilableDataStore[T any](
 		log.Error("failed to create data store reconciler", "err", err)
 		return
 	}
-	n.registerStoreReconciler(eng, storeFingerprintFn(store))
+	n.registerStoreReconciler(eng)
 }
 
 // --- TamperDetector + ItemApplier hooks wired to evalXYZ ---

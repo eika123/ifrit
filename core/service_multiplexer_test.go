@@ -38,11 +38,12 @@ func TestControlReconcilers_DataErrorDoesNotBlockControlOrServiceFingerprints(t 
 
 	// Install a failing ifrit/data reconciler on nodeA.
 	failingDataRec := &stubStoreReconciler{
+		fp: []byte{1, 2, 3, 4, 5, 6, 7, 8},
 		fn: func(context.Context, string) (reconcile.Summary, error) {
 			return reconcile.Summary{}, errors.New("simulated ifrit/data failure")
 		},
 	}
-	nodeA.registerStoreReconciler(failingDataRec, func() []byte { return []byte{1, 2, 3, 4, 5, 6, 7, 8} })
+	nodeA.registerStoreReconciler(failingDataRec)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

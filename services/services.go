@@ -67,7 +67,7 @@ type Host interface {
 	ServiceDataAddrs(serviceID, peerID string) []string
 	ServiceNeighbours(serviceID string) []discovery.PeerInfo
 	AccuseServicePeer(serviceID, peerID string, ringNum uint32) error
-	RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error
+	RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler) error
 }
 
 // ErrConflictingDataPlaneOptions is returned when both a private DataPlane config
@@ -339,8 +339,8 @@ func (e *Endpoint) AccusePeer(peerID string, ringNum uint32) error {
 
 // RegisterStoreReconciler mounts a custom reconcile.StoreReconciler for this service under
 // "service/<serviceID>/<storeName>" and enables automatic background anti-entropy across Neighbours().
-func (e *Endpoint) RegisterStoreReconciler(storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error {
-	return e.host.RegisterServiceStoreReconciler(e.serviceID, storeName, rec, fpFn)
+func (e *Endpoint) RegisterStoreReconciler(storeName string, rec reconcile.StoreReconciler) error {
+	return e.host.RegisterServiceStoreReconciler(e.serviceID, storeName, rec)
 }
 
 // Close detaches any DataPlane-mounted store handlers, stops any privately owned DataPlane,

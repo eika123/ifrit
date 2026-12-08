@@ -15,6 +15,16 @@ import (
 	log "github.com/inconshreveable/log15"
 )
 
+// Fingerprints returns the current 8-byte store fingerprints for UDP Pong replies.
+func (n *Node) Fingerprints() Fingerprints {
+	return Fingerprints{
+		Data:        n.FingerprintData(),
+		Accusations: n.AccusationFingerprintBytes(),
+		View:        n.ViewFingerprintBytes(),
+		Services:    n.ServiceFingerprintBytes(),
+	}
+}
+
 var (
 	errDead                 = errors.New("Peer is dead")
 	errInvalidPongSignature = errors.New("Invalid signature on pong message")

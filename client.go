@@ -338,11 +338,11 @@ func (c *Client) AccuseServicePeer(serviceID, peerID string, ringNum uint32) err
 // RegisterServiceStoreReconciler mounts rec on the node's reconcile.Mux under
 // "service/<serviceID>/<storeName>" and enables automatic background anti-entropy
 // across serviceID's RingSuperOverlay.
-func (c *Client) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler, fpFn func() []byte) error {
+func (c *Client) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler) error {
 	if c == nil || c.node == nil {
 		return errors.New("ifrit client is nil")
 	}
-	return c.node.RegisterServiceStoreReconciler(serviceID, storeName, rec, fpFn)
+	return c.node.RegisterServiceStoreReconciler(serviceID, storeName, rec)
 }
 
 // RegisterGRPCService mounts a custom gRPC service on the client's shared mTLS
