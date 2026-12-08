@@ -43,6 +43,27 @@ fmt:
 build:
     go build ./...
 
+[group('development')]
+tidy:
+    go mod tidy
+    go mod tidy -C scripts/diagrammers
+
+# Run tests with coverage (ignores testutil and protobuf packages)
+[group('development')]
+cover exclude_examples='false' exclude_experiments='false':
+    @trap 'rm -f coverage.out' EXIT; \
+    pattern='/(testutil|protobuf|proto'; \
+    if [ "{{exclude_examples}}" = "true" ]; then \
+        pattern="$pattern|examples"; \
+    fi; \
+    if [ "{{exclude_experiments}}" = "true" ]; then \
+        pattern="$pattern|experiments"; \
+    fi; \
+    pattern="$pattern)(/|$)"; \
+    pkgs=$(go list ./... | grep -vE "$pattern"); \
+    go test -count=1 -coverprofile=coverage.out $pkgs && \
+    go tool cover -func=coverage.out
+
 # Runs go fmt, vet, build, test and test -race
 [group('development')]
 check: fmt vet build test test-race

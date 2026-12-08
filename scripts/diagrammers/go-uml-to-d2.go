@@ -5,14 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/printer"
 	"go/token"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 type TypeKind int
@@ -43,8 +42,11 @@ func main() {
 	nested := flag.Bool("nested", true, "Group types into package containers")
 	includeUnexported := flag.Bool("unexported", false, "Include unexported types and members")
 	compactFlag := flag.String("compact", "", "Comma-separated type names to truncate to only members referencing other included types")
+	dirFlag := flag.String("dir", ".", "Directory in which to run go/packages")
 	flag.Parse()
 
+	// returns only positional arguments when flag args are placed first, as
+	// non-positional args are consumed by flag.Parse
 	pkgs := flag.Args()
 	if len(pkgs) == 0 {
 		fmt.Fprintln(os.Stderr, "Usage: go run go-uml-to-d2.go [flags] <pkg1> [pkg2...]")
@@ -62,24 +64,23 @@ func main() {
 	}
 
 	fset := token.NewFileSet()
-	allTypes := make(map[string]*TypeInfo) // key: PkgName.TypeName
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax,
+		Fset: fset,
+		Dir:  *dirFlag,
+	}
+	loaded, err := packages.Load(cfg, pkgs...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading packages: %v\n", err)
+		os.Exit(1)
+	}
+	if packages.PrintErrors(loaded) > 0 {
+		os.Exit(1)
+	}
 
-	for _, pkgPattern := range pkgs {
-		dir, pkgName, err := resolvePackage(pkgPattern)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error resolving %s: %v\n", pkgPattern, err)
-			os.Exit(1)
-		}
-		parsed, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
-			return !strings.HasSuffix(fi.Name(), "_test.go")
-		}, 0)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error parsing %s: %v\n", dir, err)
-			os.Exit(1)
-		}
-		for _, astPkg := range parsed {
-			collectTypes(fset, pkgName, astPkg, *includeUnexported, allowTypes, allTypes)
-		}
+	allTypes := make(map[string]*TypeInfo) // key: PkgName.TypeName
+	for _, pkg := range loaded {
+		collectTypes(fset, pkg.Name, pkg.Syntax, *includeUnexported, allowTypes, allTypes)
 	}
 
 	// Build a lookup from bare type name -> full key(s) for resolving cross-package or same-package edges.
@@ -100,20 +101,7 @@ func main() {
 	emitD2(allTypes, byBareName, compactTypes, *direction, *nested)
 }
 
-func resolvePackage(pattern string) (dir, pkgName string, err error) {
-	cmd := exec.Command("go", "list", "-f", "{{.Dir}}|{{.Name}}", pattern)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", "", err
-	}
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 2)
-	if len(parts) != 2 {
-		return "", "", fmt.Errorf("unexpected go list output: %q", string(out))
-	}
-	return parts[0], parts[1], nil
-}
-
-func collectTypes(fset *token.FileSet, pkgName string, astPkg *ast.Package, includeUnexported bool, allowTypes map[string]bool, out map[string]*TypeInfo) {
+func collectTypes(fset *token.FileSet, pkgName string, files []*ast.File, includeUnexported bool, allowTypes map[string]bool, out map[string]*TypeInfo) {
 	ensureType := func(name string, kind TypeKind) *TypeInfo {
 		key := pkgName + "." + name
 		ti, ok := out[key]
@@ -137,7 +125,7 @@ func collectTypes(fset *token.FileSet, pkgName string, astPkg *ast.Package, incl
 	}
 
 	// Pass 1: type declarations
-	for _, file := range astPkg.Files {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gd, ok := decl.(*ast.GenDecl)
 			if !ok || gd.Tok != token.TYPE {
@@ -195,7 +183,7 @@ func collectTypes(fset *token.FileSet, pkgName string, astPkg *ast.Package, incl
 	}
 
 	// Pass 2: methods on structs
-	for _, file := range astPkg.Files {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Recv == nil || len(fd.Recv.List) == 0 {
@@ -391,8 +379,6 @@ func recordRefs(expr ast.Expr, rel string, refs map[string]string) {
 		return true
 	})
 }
-
-var _ = filepath.Join
 
 func referencesIncluded(sig, selfName string, byBareName map[string][]string) bool {
 	for name := range byBareName {

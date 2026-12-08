@@ -91,7 +91,8 @@ fi
 
 (
   cd "$REPO_ROOT"
-  go run "$SCRIPT_DIR/go-uml-to-d2.go" "${GO_ARGS[@]}" "${PKGS[@]}" > "$OUTPUT_PATH"
+  echo "${GO_ARGS[@]}" "${PKGS[@]}" 
+  go run -C "$SCRIPT_DIR" . --dir "$REPO_ROOT" "${GO_ARGS[@]}" "${PKGS[@]}" > "$OUTPUT_PATH"
 )
 
 d2 --theme 1 --layout "$LAYOUT" --sketch="$SKETCH" "$OUTPUT_PATH"
