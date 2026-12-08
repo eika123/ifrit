@@ -1,11 +1,14 @@
 package ifrit
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/eika123/ifrit/crypto/cauth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +102,143 @@ func TestResolveConfig_PureGoWithoutYAML(t *testing.T) {
 	assert.Equal(t, 3*time.Second, res.nodeOpts.GossipInterval)
 	assert.Equal(t, "naive", res.nodeOpts.ReconciliationStrategy)
 	assert.False(t, res.useCompression)
+}
+
+func TestNewClient_ValidationAndErrors(t *testing.T) {
+	t.Run("nil config", func(t *testing.T) {
+		c, err := NewClient(nil)
+		assert.Nil(t, c)
+		assert.ErrorIs(t, err, errNoConfig)
+	})
+
+	t.Run("missing CAAddr and config file", func(t *testing.T) {
+		t.Setenv("IFRIT_CONFIG_PATHS", t.TempDir())
+		c, err := NewClient(&Config{})
+		assert.Nil(t, c)
+		require.Error(t, err)
+	})
+
+	t.Run("invalid UDP port", func(t *testing.T) {
+		c, err := NewClient(&Config{
+			CAAddr:   "127.0.0.1:8321",
+			Hostname: "127.0.0.1",
+			UDPPort:  -1,
+		})
+		assert.Nil(t, c)
+		require.Error(t, err)
+	})
+
+	t.Run("occupied TCP port closes UDP conn and errors", func(t *testing.T) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer l.Close()
+
+		tcpPort := l.Addr().(*net.TCPAddr).Port
+		c, err := NewClient(&Config{
+			CAAddr:   "127.0.0.1:8321",
+			Hostname: "127.0.0.1",
+			TCPPort:  tcpPort,
+			UDPPort:  0,
+		})
+		assert.Nil(t, c)
+		require.Error(t, err)
+	})
+
+	t.Run("explicit tcpAddr >= udpAddr fails port ordering check", func(t *testing.T) {
+		// Pick two free ports where TCPPort > UDPPort.
+		udpL, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		udpPort := udpL.LocalAddr().(*net.UDPAddr).Port
+		udpL.Close()
+
+		tcpL, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		tcpPort := tcpL.Addr().(*net.TCPAddr).Port
+		tcpL.Close()
+
+		if tcpPort <= udpPort {
+			// Swap so TCPPort > UDPPort.
+			tcpPort, udpPort = udpPort, tcpPort
+		}
+		if tcpPort == udpPort {
+			t.Skip("ephemeral ports happened to be equal")
+		}
+
+		c, err := NewClient(&Config{
+			CAAddr:   "127.0.0.1:8321",
+			Hostname: "127.0.0.1",
+			TCPPort:  tcpPort,
+			UDPPort:  udpPort,
+		})
+		assert.Nil(t, c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "lexicographically smaller")
+	})
+
+	t.Run("load missing identity fails", func(t *testing.T) {
+		c, err := NewClient(&Config{
+			CAAddr:   "127.0.0.1:8321",
+			Hostname: "127.0.0.1",
+			CertPath: t.TempDir(),
+			New:      false,
+		})
+		assert.Nil(t, c)
+		require.Error(t, err)
+	})
+
+	t.Run("new identity with unreachable CA fails", func(t *testing.T) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		closedCAAddr := l.Addr().String()
+		l.Close()
+
+		c, err := NewClient(&Config{
+			CAAddr:   closedCAAddr,
+			Hostname: "127.0.0.1",
+			CertPath: t.TempDir(),
+			New:      true,
+		})
+		assert.Nil(t, c)
+		require.Error(t, err)
+	})
+}
+
+func TestNewClient_HappyPath(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+
+	ca, err := cauth.NewCa(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, ca.NewGroup(2, 0))
+	go func() {
+		_ = ca.Start("127.0.0.1", strconv.Itoa(port))
+	}()
+	defer ca.Shutdown()
+
+	caAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", caAddr, 50*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		conn.Close()
+		return true
+	}, 2*time.Second, 10*time.Millisecond)
+
+	c, err := NewClient(&Config{
+		CAAddr:                 caAddr,
+		Hostname:               "127.0.0.1",
+		CertPath:               t.TempDir(),
+		New:                    true,
+		ReconciliationStrategy: "naive",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, c)
+	defer c.Stop()
+
+	assert.Equal(t, "naive", c.strategy)
+	assert.NotNil(t, c.node)
+	assert.NotNil(t, c.identity)
 }

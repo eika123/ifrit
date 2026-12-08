@@ -11,8 +11,8 @@ type PeerInfo struct {
 // SuperOverlay maintains a deterministic service-level neighbor topology over a
 // dynamic live member subset S_svc sitting above the base Fireflies overlay.
 type SuperOverlay interface {
-	OnJoin(peer PeerInfo)
-	OnLeave(peerID string)
+	Join(peer PeerInfo)
+	Leave(peerID string)
 	Neighbours() []PeerInfo
 	GossipPartners() []PeerInfo
 }
@@ -47,8 +47,8 @@ func NewRingSuperOverlay(self PeerInfo, numRings uint32) (*RingSuperOverlay, err
 	}, nil
 }
 
-// OnJoin inserts peer into the k-ring super-overlay if not already present.
-func (ro *RingSuperOverlay) OnJoin(peer PeerInfo) {
+// Join inserts peer into the k-ring super-overlay if not already present.
+func (ro *RingSuperOverlay) Join(peer PeerInfo) {
 	if peer.ID == "" || peer.ID == ro.selfID {
 		return
 	}
@@ -61,8 +61,8 @@ func (ro *RingSuperOverlay) OnJoin(peer PeerInfo) {
 	ro.present[peer.ID] = struct{}{}
 }
 
-// OnLeave removes peerID from the k-ring super-overlay if present.
-func (ro *RingSuperOverlay) OnLeave(peerID string) {
+// Leave removes peerID from the k-ring super-overlay if present.
+func (ro *RingSuperOverlay) Leave(peerID string) {
 	if peerID == "" || peerID == ro.selfID {
 		return
 	}

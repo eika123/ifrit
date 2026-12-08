@@ -196,7 +196,7 @@ func (sd *ServiceDirectory) RegisterLocalService(
 		}
 		for _, p := range sd.membersByService[serviceID] {
 			if p.Id != sd.self.Id {
-				overlay.OnJoin(PeerInfo{ID: p.Id, Addr: p.Addr})
+				overlay.Join(PeerInfo{ID: p.Id, Addr: p.Addr})
 			}
 		}
 		sd.overlays[serviceID] = overlay
@@ -688,7 +688,7 @@ func (sd *ServiceDirectory) addMemberLocked(serviceID string, p *Peer) {
 	}
 	set[p.Id] = p
 	if overlay, attached := sd.overlays[serviceID]; attached && p.Id != sd.self.Id {
-		overlay.OnJoin(PeerInfo{ID: p.Id, Addr: p.Addr})
+		overlay.Join(PeerInfo{ID: p.Id, Addr: p.Addr})
 	}
 }
 
@@ -705,7 +705,7 @@ func (sd *ServiceDirectory) removeMemberLocked(serviceID, peerID string) {
 		delete(sd.membersByService, serviceID)
 	}
 	if overlay, attached := sd.overlays[serviceID]; attached && peerID != sd.self.Id {
-		overlay.OnLeave(peerID)
+		overlay.Leave(peerID)
 	}
 }
 

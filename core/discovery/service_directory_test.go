@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -666,4 +667,100 @@ func TestServiceNoteAndAccusation_BinaryPeerIDSignMarshalVerifyAndTamper(t *test
 				"tampered ServiceAccusation %s must fail ECDSA verification", mutate.name)
 		})
 	}
+}
+
+type failingSigner struct{}
+
+func (failingSigner) Sign([]byte) ([]byte, []byte, error) {
+	return nil, nil, errors.New("sign failed")
+}
+
+func TestServiceDirectory_ShouldRebutServiceBranches(t *testing.T) {
+	self, selfSig := genTestServicePeer(t, 0)
+	sd := newTestServiceDirectory(t, self, 3)
+
+	t.Run("no local ServiceNote returns false, nil", func(t *testing.T) {
+		note, rebutted, err := sd.ShouldRebutService(selfSig, "worker", 1)
+		require.NoError(t, err)
+		assert.False(t, rebutted)
+		assert.Nil(t, note)
+	})
+
+	_, _, err := sd.RegisterLocalService(selfSig, "worker", 3, func() bool { return true })
+	require.NoError(t, err)
+
+	t.Run("unhosted service returns false, nil", func(t *testing.T) {
+		note, rebutted, err := sd.ShouldRebutService(selfSig, "other", 1)
+		require.NoError(t, err)
+		assert.False(t, rebutted)
+		assert.Nil(t, note)
+	})
+
+	t.Run("stale accusedVersion < currVer returns false, nil", func(t *testing.T) {
+		note, rebutted, err := sd.ShouldRebutService(selfSig, "worker", 2)
+		require.NoError(t, err)
+		assert.False(t, rebutted)
+		assert.Nil(t, note)
+	})
+
+	t.Run("signer error during rebuttal returns error", func(t *testing.T) {
+		note, rebutted, err := sd.ShouldRebutService(failingSigner{}, "worker", 3)
+		require.Error(t, err)
+		assert.False(t, rebutted)
+		assert.Nil(t, note)
+	})
+
+	t.Run("signer error during unhealthy unregister returns error", func(t *testing.T) {
+		_, _, err := sd.RegisterLocalService(selfSig, "sick", 1, func() bool { return false })
+		require.NoError(t, err)
+
+		note, rebutted, err := sd.ShouldRebutService(failingSigner{}, "sick", 1)
+		require.Error(t, err)
+		assert.False(t, rebutted)
+		assert.Nil(t, note)
+	})
+}
+
+func TestRingSuperOverlay_GossipPartners(t *testing.T) {
+	const numRings = 3
+	self, selfSig := genTestServicePeer(t, 0)
+	sd := newTestServiceDirectory(t, self, numRings)
+
+	_, ro, err := sd.RegisterLocalService(selfSig, "dht", 1, nil)
+	require.NoError(t, err)
+
+	// Empty overlay returns no partners and still advances currGossipRing.
+	assert.Empty(t, ro.GossipPartners())
+
+	for i := 1; i <= 3; i++ {
+		p, _ := genTestServicePeer(t, i)
+		ro.Join(PeerInfo{ID: p.Id, Addr: p.Addr})
+	}
+
+	// Cycle through all numRings rings round-robin.
+	startRing := ro.currGossipRing
+	for step := 0; step < numRings; step++ {
+		partners := ro.GossipPartners()
+		assert.NotEmpty(t, partners)
+		for _, p := range partners {
+			assert.NotEqual(t, self.Id, p.ID)
+			assert.NotEmpty(t, p.Addr)
+		}
+	}
+	assert.Equal(t, startRing, ro.currGossipRing, "currGossipRing should wrap back after numRings calls")
+}
+
+func TestServiceDirectory_NewServiceDirectory(t *testing.T) {
+	t.Run("nil peer should return errNoSelf", func(t *testing.T) {
+		srvDir, err := NewServiceDirectory(nil, 3, nil, nil)
+		require.Error(t, err)
+		require.Nil(t, srvDir)
+	})
+
+	t.Run("no rings is invalid input", func(t *testing.T) {
+		peer := Peer{Id: "peer"}
+		srvDir, err := NewServiceDirectory(&peer, 0, nil, nil)
+		require.Error(t, err)
+		require.Nil(t, srvDir)
+	})
 }
