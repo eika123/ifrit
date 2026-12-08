@@ -16,13 +16,21 @@ import (
 )
 
 // Fingerprints returns the current 8-byte store fingerprints for UDP Pong replies.
-func (n *Node) Fingerprints() Fingerprints {
-	return Fingerprints{
+func (n *Node) fingerprints() fingerprints {
+	return fingerprints{
 		Data:        n.FingerprintData(),
 		Accusations: n.accusationFingerprintBytes(),
 		View:        n.viewFingerprintBytes(),
 		Services:    n.serviceFingerprintBytes(),
 	}
+}
+
+// Fingerprints bundles the four 8-byte store fingerprints piggybacked on UDP Pong replies.
+type fingerprints struct {
+	Data        []byte
+	Accusations []byte
+	View        []byte
+	Services    []byte
 }
 
 var (
@@ -255,14 +263,6 @@ func genNonce() []byte {
 // without risking packet truncation.
 const udpBufferSize = 4096
 
-// Fingerprints bundles the four 8-byte store fingerprints piggybacked on UDP Pong replies.
-type Fingerprints struct {
-	Data        []byte
-	Accusations []byte
-	View        []byte
-	Services    []byte
-}
-
 type pingServer struct {
 	conn *net.UDPConn
 
@@ -272,10 +272,10 @@ type pingServer struct {
 	signer
 	timeout time.Duration
 
-	fpProvider func() Fingerprints
+	fpProvider func() fingerprints
 }
 
-func newPingServer(s signer, conn *net.UDPConn, timeout time.Duration, fpProvider func() Fingerprints) (*pingServer, error) {
+func newPingServer(s signer, conn *net.UDPConn, timeout time.Duration, fpProvider func() fingerprints) (*pingServer, error) {
 	if timeout <= 0 {
 		timeout = time.Second * 5
 	}
@@ -388,11 +388,11 @@ func (us *pingServer) Start() {
 	}
 }
 
-func (us *pingServer) getFingerprints() Fingerprints {
+func (us *pingServer) getFingerprints() fingerprints {
 	if us.fpProvider != nil {
 		return us.fpProvider()
 	}
-	return Fingerprints{}
+	return fingerprints{}
 }
 
 func (us *pingServer) Pause(d time.Duration) {

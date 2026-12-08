@@ -774,7 +774,7 @@ func TestUDPServer_PongCarriesFingerprint(t *testing.T) {
 	expectedFPServices := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
 
 	var fpMu sync.RWMutex
-	dynamicFP := Fingerprints{
+	dynamicFP := fingerprints{
 		Data:        expectedFPData,
 		Accusations: expectedFPAcc,
 		View:        expectedFPView,
@@ -782,7 +782,7 @@ func TestUDPServer_PongCarriesFingerprint(t *testing.T) {
 	}
 
 	signer := &recordingSigner{}
-	server, err := newPingServer(signer, conn, time.Second*2, func() Fingerprints {
+	server, err := newPingServer(signer, conn, time.Second*2, func() fingerprints {
 		fpMu.RLock()
 		defer fpMu.RUnlock()
 		return dynamicFP
@@ -811,7 +811,7 @@ func TestUDPServer_PongCarriesFingerprint(t *testing.T) {
 
 	// Verify dynamic provider updates are reflected on subsequent pings without races.
 	fpMu.Lock()
-	dynamicFP = Fingerprints{
+	dynamicFP = fingerprints{
 		Data:        []byte{1, 2, 3, 4, 5, 6, 7, 8},
 		Accusations: []byte{8, 7, 6, 5, 4, 3, 2, 1},
 		View:        []byte{9, 9, 9, 9, 9, 9, 9, 9},

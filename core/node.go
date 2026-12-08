@@ -199,7 +199,7 @@ func NewNode(comm commService, ps pingService, idCatalog NodeIdentityCatalog, cs
 	}
 
 	if ps == nil {
-		udpSrv, err := newPingServer(cs, cfg.UDPConn, cfg.PingTimeout, n.Fingerprints)
+		udpSrv, err := newPingServer(cs, cfg.UDPConn, cfg.PingTimeout, n.fingerprints)
 		if err != nil {
 			closeViewOnErr()
 			return nil, err
