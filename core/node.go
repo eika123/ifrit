@@ -372,7 +372,7 @@ func (n *Node) hydrateFromControlStores() error {
 		for _, sn := range svcNotes {
 			if n.self != nil && sn.Id() == n.self.Id {
 				r, s := sn.Signature()
-				if len(r) == 0 || len(s) == 0 || !n.verify(sn.UnsignedBytes(), r, s, n.self.PublicKey()) {
+				if len(r) == 0 || len(s) == 0 || !n.Verify(sn.UnsignedBytes(), r, s, n.self.PublicKey()) {
 					continue
 				}
 			} else if err := n.validateServiceNote(sn); err != nil {

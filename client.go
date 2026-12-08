@@ -229,14 +229,6 @@ func (c *Client) Sign(content []byte) ([]byte, []byte, error) {
 	return c.node.Sign(content)
 }
 
-// Checks if the given content is correctly signed by the public key
-// belonging to the given node id.
-// The id represents another node in the Fireflies network, if the id
-// is not recongnized false is returned.
-func (c *Client) VerifySignature(r, s, content []byte, id string) bool {
-	return c.node.Verify(r, s, content, id)
-}
-
 // PeerInfo represents an immutable snapshot of a live cluster member's identity and RPC address.
 type PeerInfo = discovery.PeerInfo
 

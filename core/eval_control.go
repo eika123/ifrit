@@ -20,7 +20,8 @@ import (
 	log "github.com/inconshreveable/log15"
 )
 
-func (n *Node) verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
+// Verify validates an ECDSA signature (r, s) over data against pub.
+func (n *Node) Verify(data, r, s []byte, pub *ecdsa.PublicKey) bool {
 	if n != nil && n.testutils != nil && n.testutils.verifyFn != nil {
 		return n.testutils.verifyFn(data, r, s, pub)
 	}
@@ -436,7 +437,7 @@ func (n *Node) verifySignedItem(item signedControlItem, signer *discovery.Peer) 
 	}
 
 	r, s := item.Signature()
-	if !n.verify(content, r, s, signer.PublicKey()) {
+	if !n.Verify(content, r, s, signer.PublicKey()) {
 		return errInvalidSignature
 	}
 
@@ -450,15 +451,6 @@ func (n *Node) Sign(content []byte) ([]byte, []byte, error) {
 	}
 
 	return r, s, nil
-}
-
-func (n *Node) Verify(r, s, content []byte, id string) bool {
-	peer := n.view.Peer(id)
-	if peer == nil {
-		return false
-	}
-
-	return n.verify(content, r, s, peer.PublicKey())
 }
 
 func (n *Node) livePeerLookup(id string) (*discovery.Peer, bool) {
@@ -487,7 +479,7 @@ func (n *Node) validateServiceNote(note *discovery.ServiceNote) error {
 	if peer == nil {
 		return errNoPeer
 	}
-	if !n.verify(note.UnsignedBytes(), r, s, peer.PublicKey()) {
+	if !n.Verify(note.UnsignedBytes(), r, s, peer.PublicKey()) {
 		return errInvalidSignature
 	}
 	return nil
@@ -513,7 +505,7 @@ func (n *Node) validateServiceAccusation(acc *discovery.ServiceAccusation) error
 	if accuser == nil {
 		return errNoPeer
 	}
-	if !n.verify(acc.UnsignedBytes(), r, s, accuser.PublicKey()) {
+	if !n.Verify(acc.UnsignedBytes(), r, s, accuser.PublicKey()) {
 		return errInvalidSignature
 	}
 	return nil

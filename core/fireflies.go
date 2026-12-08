@@ -270,11 +270,13 @@ func newPingServer(s signer, conn *net.UDPConn, timeout time.Duration, fpProvide
 		timeout = time.Second * 5
 	}
 	return &pingServer{
-		conn:       conn,
-		exitChan:   make(chan bool, 1),
-		pauseChan:  make(chan time.Duration, 1),
-		signer:     s,
-		timeout:    timeout,
+		conn:      conn,
+		exitChan:  make(chan bool, 1),
+		pauseChan: make(chan time.Duration, 1),
+		signer:    s,
+		timeout:   timeout,
+
+		// smack on from node.Fingerprint() or mock in tests
 		fpProvider: fpProvider,
 	}, nil
 }
