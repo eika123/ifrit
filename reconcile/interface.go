@@ -77,6 +77,7 @@ type StagedPromotionCoordinator[T any] interface {
 
 // StoreReconciler reconciles a single store with a remote peer at addr, reports the
 // store's current fingerprint, and handles inbound reconciliation streams on a Mux.
+// Most callers use a *reconcile.StoreReconcilerEngine[T] constructed via NewStoreReconcilerEngine.
 type StoreReconciler interface {
 	Fingerprint() []byte
 	ReconcileWithPeer(ctx context.Context, addr string) (Summary, error)
@@ -149,7 +150,7 @@ func AcceptAll[T any]() TamperDetector[T] {
 	return NoopTamperDetector[T]{}
 }
 
-// Config configures a protocol-agnostic store reconciliation Engine.
+// Config configures a protocol-agnostic store reconciliation StoreReconcilerEngine.
 type Config[T any] struct {
 	Negotiator     Negotiator
 	Registry       *Registry

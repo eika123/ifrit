@@ -427,7 +427,7 @@ func buildControlReconciler[T any](
 		detector = reconcile.AcceptAll[T]()
 	}
 	syncCfg := n.SyncConfig()
-	eng, err := reconcile.NewEngine(store, reconcile.Config[T]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[T]{
 		Negotiator:   n.defaultNegotiator,
 		Registry:     n.reconcileRegistry,
 		Codec:        codec,
@@ -638,7 +638,7 @@ func RegisterReconcilableDataStore[T any](
 		neg = rs.Negotiator()
 	}
 	syncCfg := n.SyncConfig()
-	eng, err := reconcile.NewEngine(store, reconcile.Config[T]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[T]{
 		Negotiator:   neg,
 		Registry:     n.reconcileRegistry,
 		Codec:        codec,

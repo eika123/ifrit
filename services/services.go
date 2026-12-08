@@ -337,8 +337,10 @@ func (e *Endpoint) AccusePeer(peerID string, ringNum uint32) error {
 	return e.host.AccuseServicePeer(e.serviceID, peerID, ringNum)
 }
 
-// RegisterStoreReconciler mounts a custom reconcile.StoreReconciler for this service under
-// "service/<serviceID>/<storeName>" and enables automatic background anti-entropy across Neighbours().
+// RegisterStoreReconciler mounts a StoreReconciler (typically a *reconcile.StoreReconcilerEngine[T])
+// for this service under "service/<serviceID>/<storeName>" and enables automatic
+// background anti-entropy across Neighbours(). For standard ReverseIndexStore instances,
+// prefer AttachStore[T].
 func (e *Endpoint) RegisterStoreReconciler(storeName string, rec reconcile.StoreReconciler) error {
 	return e.host.RegisterServiceStoreReconciler(e.serviceID, storeName, rec)
 }

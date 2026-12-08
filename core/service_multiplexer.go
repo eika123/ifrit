@@ -158,9 +158,10 @@ func (n *Node) AccuseServicePeer(serviceID, peerID string, ringNum uint32) error
 	return err
 }
 
-// RegisterServiceStoreReconciler mounts rec on the node's reconcile.Mux under
-// "service/<serviceID>/<storeName>" and enables automatic background anti-entropy
-// across the service's RingSuperOverlay.
+// RegisterServiceStoreReconciler mounts rec (typically a *reconcile.StoreReconcilerEngine[T]) on the node's
+// reconcile.Mux under "service/<serviceID>/<storeName>" and enables automatic background
+// anti-entropy across the service's RingSuperOverlay. For standard ReverseIndexStore instances,
+// prefer the typed RegisterServiceStore[T] helper.
 func (n *Node) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler) error {
 	if err := discovery.ValidateServiceID(serviceID); err != nil {
 		return err
@@ -187,7 +188,7 @@ func (n *Node) RegisterServiceStoreReconciler(serviceID, storeName string, rec r
 	return nil
 }
 
-// RegisterServiceStore builds a reconcile.Engine[T] for store and attaches it to serviceID
+// RegisterServiceStore builds a reconcile.StoreReconcilerEngine[T] for store and attaches it to serviceID
 // under "service/<serviceID>/<storeName>", giving store.Insert() transparent eventual-consistency
 // replication across the service's RingSuperOverlay.
 func RegisterServiceStore[T any](
@@ -218,7 +219,7 @@ func RegisterServiceStore[T any](
 	}
 	syncCfg := n.SyncConfig()
 	muxStoreID := serviceStorePrefix + serviceID + "/" + storeName
-	eng, err := reconcile.NewEngine(store, reconcile.Config[T]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[T]{
 		Negotiator:   neg,
 		Registry:     n.reconcileRegistry,
 		Codec:        codec,

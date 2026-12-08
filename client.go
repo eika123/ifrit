@@ -335,9 +335,10 @@ func (c *Client) AccuseServicePeer(serviceID, peerID string, ringNum uint32) err
 	return c.node.AccuseServicePeer(serviceID, peerID, ringNum)
 }
 
-// RegisterServiceStoreReconciler mounts rec on the node's reconcile.Mux under
-// "service/<serviceID>/<storeName>" and enables automatic background anti-entropy
-// across serviceID's RingSuperOverlay.
+// RegisterServiceStoreReconciler mounts rec (typically a *reconcile.StoreReconcilerEngine[T]) on the node's
+// reconcile.Mux under "service/<serviceID>/<storeName>" and enables automatic background
+// anti-entropy across serviceID's RingSuperOverlay. Most services should use services.AttachStore
+// rather than calling this directly.
 func (c *Client) RegisterServiceStoreReconciler(serviceID, storeName string, rec reconcile.StoreReconciler) error {
 	if c == nil || c.node == nil {
 		return errors.New("ifrit client is nil")

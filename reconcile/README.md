@@ -35,9 +35,9 @@ You can also wrap an existing `digestmaps.ReverseIndexStore[T, digestmaps.Digest
 
 > **Top-level convenience:** The root `ifrit` package re-exports `ifrit.NewReconcilableStore`, `ifrit.NewNaiveStore`, and `ifrit.NewReconcilableStoreWithStrategy` if you are wiring stores through `ifrit.Client`.
 
-### Constructing an `Engine[T]`
+### Constructing an `StoreReconcilerEngine[T]`
 
-`reconcile.NewEngine[T](store, cfg)` wires a store to a protocol, codec, authenticator, tamper detector, and applier. All five dependencies are required (it fails closed if any is `nil`):
+`reconcile.NewStoreReconcilerEngine[T](store, cfg)` wires a store to a protocol, codec, authenticator, tamper detector, and applier. All five dependencies are required (it fails closed if any is `nil`):
 
 ```go
 store, err := ratelessIBLT.NewReconcilableStore[MyItem](myHasher)
@@ -45,7 +45,7 @@ if err != nil {
 	return err
 }
 
-engine, err := reconcile.NewEngine[MyItem](store, reconcile.Config[MyItem]{
+engine, err := reconcile.NewStoreReconcilerEngine[MyItem](store, reconcile.Config[MyItem]{
 	StoreID:      "my-store",
 	Negotiator:   store.Negotiator(),          // or explicit naive.NewNegotiator(...) / ratelessIBLT.NewNegotiator(...)
 	Codec:        reconcile.DefaultItemCodec[MyItem](),
@@ -56,7 +56,7 @@ engine, err := reconcile.NewEngine[MyItem](store, reconcile.Config[MyItem]{
 })
 ```
 
-- **Protocol selection & fallback (`Registry`):** When acting as a server (`HandleReconcile`), `Engine` reads the `"reconcile-protocol"` (`reconcile.ProtocolMetadataKey`) metadata header from the incoming stream. If `cfg.Registry` is set, it looks up the matching `Negotiator`; otherwise it falls back to `cfg.Negotiator`. Registering both `"riblt/1"` and `"naive/1"` in a `reconcile.Registry` lets a server accept either protocol from peers.
+- **Protocol selection & fallback (`Registry`):** When acting as a server (`HandleReconcile`), `StoreReconcilerEngine` reads the `"reconcile-protocol"` (`reconcile.ProtocolMetadataKey`) metadata header from the incoming stream. If `cfg.Registry` is set, it looks up the matching `Negotiator`; otherwise it falls back to `cfg.Negotiator`. Registering both `"riblt/1"` and `"naive/1"` in a `reconcile.Registry` lets a server accept either protocol from peers.
 - **Codecs:** `reconcile.DefaultItemCodec[T]()` automatically handles `[]byte`, `string`, `proto.Message` (pointer or value), and falls back to `reconcile.JSONCodec[T]{}` for arbitrary structs.
 
 ---
@@ -74,13 +74,13 @@ type TamperDetector[T any] interface {
 
 ### How `ValidateItem` and `OnMisbehavior` work together
 
-Before `ValidateItem` runs, `Engine` already enforces that the item's digest was requested in Phase 2 (`WantDigests` allowlist), that its payload size matches `DataItemHeader.TotalSize` and is within `Config.MaxItemBytes` (`reconcile.DefaultMaxItemBytes`, 1 MiB), and that `Codec.Decode` + `store.Digest(item)` match the expected digest.
+Before `ValidateItem` runs, `StoreReconcilerEngine` already enforces that the item's digest was requested in Phase 2 (`WantDigests` allowlist), that its payload size matches `DataItemHeader.TotalSize` and is within `Config.MaxItemBytes` (`reconcile.DefaultMaxItemBytes`, 1 MiB), and that `Codec.Decode` + `store.Digest(item)` match the expected digest.
 
 1. **`ValidateItem(ctx, item)`** runs first on each decoded item to check signatures, timestamps, or domain invariants:
    - **`nil`**: Item passes validation and is handed to `ItemApplier[T]`.
    - **`reconcile.ErrIgnore`** (or an error wrapping it via `errors.Is`): Benign rejection — the item is skipped without calling `OnMisbehavior` and without aborting the stream.
-   - **Any other error**: Treated as peer misbehavior; `Engine` passes the error and raw item bytes to `OnMisbehavior` and aborts the stream.
-2. **`OnMisbehavior(ctx, err, evidence)`** is the sink for non-benign errors across the pipeline. `Engine` invokes it whenever framing/digest verification, `ValidateItem`, or `ItemApplier` returns an error that does not wrap `reconcile.ErrIgnore`, then aborts the stream.
+   - **Any other error**: Treated as peer misbehavior; `StoreReconcilerEngine` passes the error and raw item bytes to `OnMisbehavior` and aborts the stream.
+2. **`OnMisbehavior(ctx, err, evidence)`** is the sink for non-benign errors across the pipeline. `StoreReconcilerEngine` invokes it whenever framing/digest verification, `ValidateItem`, or `ItemApplier` returns an error that does not wrap `reconcile.ErrIgnore`, then aborts the stream.
 
 ### Example
 
@@ -106,7 +106,7 @@ If a store holds trusted or unsigned data where tamper detection is not needed, 
 
 ## 3. Injecting `ItemApplier[T]`
 
-`ItemApplier[T]` is the callback invoked during Phase 2 for every incoming item that passes `Engine` checks and `TamperDetector.ValidateItem`:
+`ItemApplier[T]` is the callback invoked during Phase 2 for every incoming item that passes `StoreReconcilerEngine` checks and `TamperDetector.ValidateItem`:
 
 ```go
 type ItemApplier[T any] func(ctx context.Context, item T) error
@@ -142,8 +142,8 @@ applier := func(ctx context.Context, item MyItem) error {
 
 ### How it works
 
-1. Outbound callers attach the target store identifier to outgoing gRPC stream metadata under key `"store-id"` (`reconcile.StoreIDMetadataKey`). When `Config.StoreID` is non-empty, `Engine.ReconcileWithPeer` attaches this header automatically.
-2. When an inbound `Reconcile` stream arrives, `Mux.Reconcile` extracts `"store-id"` from incoming gRPC metadata and looks up the registered `StreamHandler` (which `*reconcile.Engine[T]` implements via `HandleReconcile`):
+1. Outbound callers attach the target store identifier to outgoing gRPC stream metadata under key `"store-id"` (`reconcile.StoreIDMetadataKey`). When `Config.StoreID` is non-empty, `StoreReconcilerEngine.ReconcileWithPeer` attaches this header automatically.
+2. When an inbound `Reconcile` stream arrives, `Mux.Reconcile` extracts `"store-id"` from incoming gRPC metadata and looks up the registered `StreamHandler` (which `*reconcile.StoreReconcilerEngine[T]` implements via `HandleReconcile`):
    - If `"store-id"` is present and registered, the stream is dispatched to that handler.
    - If `"store-id"` is missing and **exactly one** store is registered on the `Mux`, it routes to that single store for convenience.
    - Otherwise, it returns `codes.InvalidArgument` (missing `"store-id"` with multiple/zero stores) or `codes.NotFound` (unknown `"store-id"`).
@@ -166,5 +166,5 @@ if err := mux.RegisterStore("custom-kv", kvEngine); err != nil {
 ```
 
 `Mux` also supports `ReplaceStore(storeID, handler)` to atomically swap a handler for an existing ID, and `UnregisterStore(storeID)` to remove a store at runtime.
-Specifically, the engine supports resolving the incoming set reconciliation protocol at runtime through `Engine.resolveProtocol`, enabling runtime choice
+Specifically, the engine supports resolving the incoming set reconciliation protocol at runtime through `StoreReconcilerEngine.resolveProtocol`, enabling runtime choice
 of set reconciliation protocols. This may incur some cost, like constructing a riblt sketch or decoder.

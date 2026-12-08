@@ -17,9 +17,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Engine executes single-RPC two-phase set reconciliation (pluggable Phase 1
+// StoreReconcilerEngine executes single-RPC two-phase set reconciliation (pluggable Phase 1
 // Negotiator followed by validated Phase 2 chunked item transfer) on one store.
-type Engine[T any] struct {
+type StoreReconcilerEngine[T any] struct {
 	store          digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]
 	negotiator     Negotiator
 	registry       *Registry
@@ -34,12 +34,15 @@ type Engine[T any] struct {
 	storeID        string
 }
 
-// NewEngine constructs an Engine bound to store and cfg.
+// StoreReconcilerEngine implements StoreReconciler
+var _ StoreReconciler = (*StoreReconcilerEngine[any])(nil)
+
+// NewStoreReconcilerEngine constructs a StoreReconcilerEngine bound to store and cfg.
 // Fails closed if store, Negotiator/Registry, Detector, Codec, or Applier is missing.
-func NewEngine[T any](
+func NewStoreReconcilerEngine[T any](
 	store digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol],
 	cfg Config[T],
-) (*Engine[T], error) {
+) (*StoreReconcilerEngine[T], error) {
 	if store == nil {
 		return nil, ErrMissingStore
 	}
@@ -61,7 +64,7 @@ func NewEngine[T any](
 		maxWant = DefaultMaxWantDigests
 	}
 
-	return &Engine[T]{
+	return &StoreReconcilerEngine[T]{
 		store:          store,
 		negotiator:     cfg.Negotiator,
 		registry:       cfg.Registry,
@@ -78,7 +81,7 @@ func NewEngine[T any](
 }
 
 // Store returns the underlying ReverseIndexStore bound to this reconciliation engine.
-func (e *Engine[T]) Store() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
+func (e *StoreReconcilerEngine[T]) Store() digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol] {
 	return e.store
 }
 
@@ -204,7 +207,7 @@ func (c *negotiationStream) DrainPeer(ctx context.Context, maxFrames int, maxByt
 	return nil
 }
 
-func (e *Engine[T]) outgoingContext(ctx context.Context, protoName string) context.Context {
+func (e *StoreReconcilerEngine[T]) outgoingContext(ctx context.Context, protoName string) context.Context {
 	pairs := make([]string, 0, 4)
 	if e.storeID != "" {
 		pairs = append(pairs, StoreIDMetadataKey, e.storeID)
@@ -218,7 +221,7 @@ func (e *Engine[T]) outgoingContext(ctx context.Context, protoName string) conte
 	return metadata.NewOutgoingContext(ctx, metadata.Pairs(pairs...))
 }
 
-func (e *Engine[T]) resolveProtocol(ctx context.Context) (Negotiator, error) {
+func (e *StoreReconcilerEngine[T]) resolveProtocol(ctx context.Context) (Negotiator, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	var vals []string
 	if ok {
@@ -240,7 +243,7 @@ func (e *Engine[T]) resolveProtocol(ctx context.Context) (Negotiator, error) {
 	return nil, status.Errorf(codes.Unimplemented, "unsupported reconcile protocol %q", name)
 }
 
-func (e *Engine[T]) connFor(ctx context.Context, addr string) (grpc.ClientConnInterface, error) {
+func (e *StoreReconcilerEngine[T]) connFor(ctx context.Context, addr string) (grpc.ClientConnInterface, error) {
 	if e.connProvider == nil {
 		return nil, ErrMissingConnProvider
 	}
@@ -248,12 +251,12 @@ func (e *Engine[T]) connFor(ctx context.Context, addr string) (grpc.ClientConnIn
 }
 
 // Fingerprint returns the canonical 8-byte big-endian fingerprint of the engine's store.
-func (e *Engine[T]) Fingerprint() []byte {
+func (e *StoreReconcilerEngine[T]) Fingerprint() []byte {
 	return digestmaps.EncodeDigestSymbol(e.store.Fingerprint())
 }
 
 // ReconcileWithPeer initiates a single-RPC Phase 1 + Phase 2 reconciliation against addr.
-func (e *Engine[T]) ReconcileWithPeer(ctx context.Context, addr string) (Summary, error) {
+func (e *StoreReconcilerEngine[T]) ReconcileWithPeer(ctx context.Context, addr string) (Summary, error) {
 	summary := Summary{Peer: addr}
 	if e.negotiator == nil {
 		return summary, ErrMissingNegotiator
@@ -377,7 +380,7 @@ func (e *Engine[T]) ReconcileWithPeer(ctx context.Context, addr string) (Summary
 }
 
 // HandleReconcile serves an inbound single-RPC Phase 1 + Phase 2 Reconcile stream.
-func (e *Engine[T]) HandleReconcile(stream reconpb.ReconcileService_ReconcileServer) error {
+func (e *StoreReconcilerEngine[T]) HandleReconcile(stream reconpb.ReconcileService_ReconcileServer) error {
 	ctx := stream.Context()
 	if e.timeout > 0 {
 		var cancel context.CancelFunc
@@ -531,7 +534,7 @@ func (e *Engine[T]) HandleReconcile(stream reconpb.ReconcileService_ReconcileSer
 	})
 }
 
-func (e *Engine[T]) sendSyncItemsCtx(ctx context.Context, stream frameStream, digests []digestmaps.DigestSymbol) (int, error) {
+func (e *StoreReconcilerEngine[T]) sendSyncItemsCtx(ctx context.Context, stream frameStream, digests []digestmaps.DigestSymbol) (int, error) {
 	const syncChunkBytes = 128 * 1024
 	sent := 0
 
@@ -586,7 +589,7 @@ func (e *Engine[T]) sendSyncItemsCtx(ctx context.Context, stream frameStream, di
 	return sent, nil
 }
 
-func (e *Engine[T]) recvSyncFrames(
+func (e *StoreReconcilerEngine[T]) recvSyncFrames(
 	ctx context.Context,
 	stream frameStream,
 	expectedData map[digestmaps.DigestSymbol]struct{},

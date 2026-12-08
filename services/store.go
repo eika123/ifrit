@@ -27,7 +27,7 @@ type storeConfig[T any] struct {
 	timeout      time.Duration
 }
 
-// StoreOption configures how AttachStore builds the reconcile.Engine for a service store.
+// StoreOption configures how AttachStore builds the reconcile.StoreReconcilerEngine for a service store.
 type StoreOption[T any] func(*storeConfig[T])
 
 // WithStoreCodec sets a custom ItemCodec[T] for serializing reconciled items.
@@ -88,7 +88,7 @@ func WithStoreConnProvider[T any](cp reconcile.ConnProvider) StoreOption[T] {
 	}
 }
 
-// AttachStore builds a reconcile.Engine[T] for store and attaches it to ep under
+// AttachStore builds a reconcile.StoreReconcilerEngine[T] for store and attaches it to ep under
 // "service/<serviceID>/<storeName>", giving store.Insert() transparent eventual-consistency
 // replication across ep's RingSuperOverlay. A single Endpoint may attach multiple
 // independently named stores (e.g. "items", "meta").
@@ -151,7 +151,7 @@ func AttachStore[T any](
 	}
 
 	muxStoreID := serviceStorePrefix + ep.ID() + "/" + storeName
-	eng, err := reconcile.NewEngine(store, reconcile.Config[T]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[T]{
 		Negotiator:   cfg.negotiator,
 		Registry:     cfg.registry,
 		Codec:        cfg.codec,

@@ -60,7 +60,7 @@ func TestReconciler_MTLSOverCommAndMux(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	recCertA, err := reconcile.NewEngine(storeCertA, reconcile.Config[string]{
+	recCertA, err := reconcile.NewStoreReconcilerEngine(storeCertA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: connProvA,
@@ -71,7 +71,7 @@ func TestReconciler_MTLSOverCommAndMux(t *testing.T) {
 		MaxItemBytes: 1024 * 1024,
 	})
 	require.NoError(t, err)
-	recCertB, err := reconcile.NewEngine(storeCertB, reconcile.Config[string]{
+	recCertB, err := reconcile.NewStoreReconcilerEngine(storeCertB, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		Auth:         auth,
@@ -81,7 +81,7 @@ func TestReconciler_MTLSOverCommAndMux(t *testing.T) {
 		MaxItemBytes: 1024 * 1024,
 	})
 	require.NoError(t, err)
-	recDataA, err := reconcile.NewEngine(storeDataA, reconcile.Config[string]{
+	recDataA, err := reconcile.NewStoreReconcilerEngine(storeDataA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: connProvA,
@@ -92,7 +92,7 @@ func TestReconciler_MTLSOverCommAndMux(t *testing.T) {
 		MaxItemBytes: 1024 * 1024,
 	})
 	require.NoError(t, err)
-	recDataB, err := reconcile.NewEngine(storeDataB, reconcile.Config[string]{
+	recDataB, err := reconcile.NewStoreReconcilerEngine(storeDataB, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		Auth:         auth,
@@ -163,7 +163,7 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 	require.NoError(t, err)
 
 	detReject := &testutil.RecordingDetector[string]{}
-	recBReject, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recBReject, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth: func(context.Context) error {
@@ -173,7 +173,7 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 		Applier:  testutil.InsertTestApplier(storeB),
 	})
 	require.NoError(t, err)
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -197,7 +197,7 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 	assert.GreaterOrEqual(t, detReject.Count(), 1)
 
 	detApplier := &testutil.RecordingDetector[string]{}
-	recBApplier, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recBApplier, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth: func(ctx context.Context) error {
@@ -215,7 +215,7 @@ func TestReconciler_AuthRejectionAndItemApplier(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, mux.RegisterStore("notes-applier", recBApplier))
-	recA2, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA2, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -251,7 +251,7 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 	}
 
 	det := &testutil.RecordingDetector[string]{}
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(WithMaxSymbols(24)),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -259,7 +259,7 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 		Applier:    testutil.InsertTestApplier(storeB),
 	})
 	require.NoError(t, err)
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -278,7 +278,7 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 	require.NoError(t, err)
 
 	detSize := &testutil.RecordingDetector[string]{}
-	recSmallB, err := reconcile.NewEngine(smallB, reconcile.Config[string]{
+	recSmallB, err := reconcile.NewStoreReconcilerEngine(smallB, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		Auth:         reconcile.NoopAuthenticator,
@@ -287,7 +287,7 @@ func TestReconciler_MaxItemBytesAndMaxSymbolsLimit(t *testing.T) {
 		MaxItemBytes: 16,
 	})
 	require.NoError(t, err)
-	recSmallA, err := reconcile.NewEngine(smallA, reconcile.Config[string]{
+	recSmallA, err := reconcile.NewStoreReconcilerEngine(smallA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -369,7 +369,7 @@ func TestNegotiator_PlainReverseIndexStoreFallback(t *testing.T) {
 	_, err = plainB.InsertBatch("shared", "plain-b-1")
 	require.NoError(t, err)
 
-	engB, err := reconcile.NewEngine(plainB, reconcile.Config[string]{
+	engB, err := reconcile.NewStoreReconcilerEngine(plainB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -383,7 +383,7 @@ func TestNegotiator_PlainReverseIndexStoreFallback(t *testing.T) {
 	mux.Register(commB)
 	go commB.Start()
 
-	engA, err := reconcile.NewEngine(plainA, reconcile.Config[string]{
+	engA, err := reconcile.NewStoreReconcilerEngine(plainA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),

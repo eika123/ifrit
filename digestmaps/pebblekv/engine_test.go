@@ -576,7 +576,7 @@ func TestPebblePersistentStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 	srv := grpc.NewServer()
 	muxB := reconcile.NewMux()
 
-	engineB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	engineB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		StoreID:    "pebble-test",
 		Negotiator: ratelessIBLT.NewNegotiator(),
 		Codec:      reconcile.JSONCodec[string]{},
@@ -598,7 +598,7 @@ func TestPebblePersistentStore_RatelessIBLTReconcileEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cc.Close() })
 
-	engineA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	engineA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		StoreID:      "pebble-test",
 		Negotiator:   ratelessIBLT.NewNegotiator(),
 		Codec:        reconcile.JSONCodec[string]{},

@@ -53,7 +53,7 @@ func TestNaiveReconciler_MTLSOverCommAndMux(t *testing.T) {
 	}
 	connProvA := testutil.CommConnProvider(commA)
 
-	recCertA, err := reconcile.NewEngine(storeCertA, reconcile.Config[string]{
+	recCertA, err := reconcile.NewStoreReconcilerEngine(storeCertA, reconcile.Config[string]{
 		Negotiator:   storeCertA.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: connProvA,
@@ -62,7 +62,7 @@ func TestNaiveReconciler_MTLSOverCommAndMux(t *testing.T) {
 		StoreID:      "certs",
 	})
 	require.NoError(t, err)
-	recCertB, err := reconcile.NewEngine(storeCertB, reconcile.Config[string]{
+	recCertB, err := reconcile.NewStoreReconcilerEngine(storeCertB, reconcile.Config[string]{
 		Negotiator: storeCertB.Negotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       auth,
@@ -71,7 +71,7 @@ func TestNaiveReconciler_MTLSOverCommAndMux(t *testing.T) {
 		StoreID:    "certs",
 	})
 	require.NoError(t, err)
-	recDataA, err := reconcile.NewEngine(storeDataA, reconcile.Config[string]{
+	recDataA, err := reconcile.NewStoreReconcilerEngine(storeDataA, reconcile.Config[string]{
 		Negotiator:   storeDataA.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: connProvA,
@@ -81,7 +81,7 @@ func TestNaiveReconciler_MTLSOverCommAndMux(t *testing.T) {
 		MaxItemBytes: 1024 * 1024,
 	})
 	require.NoError(t, err)
-	recDataB, err := reconcile.NewEngine(storeDataB, reconcile.Config[string]{
+	recDataB, err := reconcile.NewStoreReconcilerEngine(storeDataB, reconcile.Config[string]{
 		Negotiator:   storeDataB.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		Auth:         auth,
@@ -144,7 +144,7 @@ func TestNaiveReconciler_AuthEnforcedBeforeDataExchange(t *testing.T) {
 	_, _, err = storeB.Insert("secret-server-item")
 	require.NoError(t, err)
 
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: storeB.Negotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth: func(context.Context) error {
@@ -201,7 +201,7 @@ func TestNaiveReconciler_LargeBatchedDigestExchange(t *testing.T) {
 	_, _, err = storeB.Insert("only-on-b")
 	require.NoError(t, err)
 
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   storeA.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -210,7 +210,7 @@ func TestNaiveReconciler_LargeBatchedDigestExchange(t *testing.T) {
 		StoreID:      "data",
 	})
 	require.NoError(t, err)
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: storeB.Negotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -248,7 +248,7 @@ func TestNaiveReconciler_ItemApplierAndFramingGuards(t *testing.T) {
 	require.NoError(t, err)
 
 	det := &testutil.RecordingDetector[string]{}
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: storeB.Negotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -263,7 +263,7 @@ func TestNaiveReconciler_ItemApplierAndFramingGuards(t *testing.T) {
 		StoreID: "data",
 	})
 	require.NoError(t, err)
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   storeA.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),
@@ -300,7 +300,7 @@ func TestNaiveReconciler_MaxDigestsLimitAndMalformedPayload(t *testing.T) {
 	require.NoError(t, err)
 
 	det := &testutil.RecordingDetector[string]{}
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: NewNegotiator(WithMaxDigests(3)),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -309,7 +309,7 @@ func TestNaiveReconciler_MaxDigestsLimitAndMalformedPayload(t *testing.T) {
 		StoreID:    "data",
 	})
 	require.NoError(t, err)
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   NewNegotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: testutil.CommConnProvider(commA),

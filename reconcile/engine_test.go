@@ -109,27 +109,27 @@ func TestEngine_FailClosedDefaults(t *testing.T) {
 	neg := naive.NewNegotiator()
 
 	// Missing store
-	_, err := reconcile.NewEngine[string](nil, reconcile.Config[string]{
+	_, err := reconcile.NewStoreReconcilerEngine[string](nil, reconcile.Config[string]{
 		Negotiator: neg,
 		Detector:   reconcile.AcceptAll[string](),
 	})
 	require.ErrorIs(t, err, reconcile.ErrMissingStore)
 
 	// Missing Negotiator & Registry
-	_, err = reconcile.NewEngine(store, reconcile.Config[string]{
+	_, err = reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Detector: reconcile.AcceptAll[string](),
 	})
 	require.ErrorIs(t, err, reconcile.ErrMissingNegotiator)
 
 	// Missing Detector
-	_, err = reconcile.NewEngine(store, reconcile.Config[string]{
+	_, err = reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Negotiator: neg,
 		Codec:      reconcile.JSONCodec[string]{},
 	})
 	require.ErrorIs(t, err, reconcile.ErrMissingDetector)
 
 	// Missing Codec
-	_, err = reconcile.NewEngine(store, reconcile.Config[string]{
+	_, err = reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Negotiator: neg,
 		Detector:   reconcile.AcceptAll[string](),
 		Applier:    reconcile.NoopApplier[string],
@@ -137,7 +137,7 @@ func TestEngine_FailClosedDefaults(t *testing.T) {
 	require.ErrorIs(t, err, reconcile.ErrMissingCodec)
 
 	// Missing Applier
-	_, err = reconcile.NewEngine(store, reconcile.Config[string]{
+	_, err = reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Negotiator: neg,
 		Codec:      reconcile.JSONCodec[string]{},
 		Detector:   reconcile.AcceptAll[string](),
@@ -145,7 +145,7 @@ func TestEngine_FailClosedDefaults(t *testing.T) {
 	require.ErrorIs(t, err, reconcile.ErrMissingApplier)
 
 	// Missing ConnProvider fails closed on ReconcileWithPeer
-	eng, err := reconcile.NewEngine(store, reconcile.Config[string]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Negotiator: neg,
 		Codec:      reconcile.JSONCodec[string]{},
 		Detector:   reconcile.AcceptAll[string](),
@@ -183,7 +183,7 @@ func TestEngine_HappyPathBidirectionalAndLargeChunkedItem(t *testing.T) {
 	storeA := newTestStore(t, "shared", largeA)
 	storeB := newTestStore(t, "shared", largeB)
 
-	engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: naive.NewNegotiator(),
 		Codec:      reconcile.JSONCodec[string]{},
 		Auth:       reconcile.NoopAuthenticator,
@@ -197,7 +197,7 @@ func TestEngine_HappyPathBidirectionalAndLargeChunkedItem(t *testing.T) {
 	require.NoError(t, mux.RegisterStore("data", engB))
 	addr, cc := startLoopbackMux(t, mux)
 
-	engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	engA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(),
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
@@ -235,7 +235,7 @@ func TestEngine_AdversarialFramingGuards(t *testing.T) {
 	det := &testutil.RecordingDetector[string]{}
 	sNeg := &staticNegotiator{name: "static/1"}
 
-	engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator:   sNeg,
 		Codec:        reconcile.JSONCodec[string]{},
 		Auth:         reconcile.NoopAuthenticator,
@@ -486,7 +486,7 @@ func TestEngine_MaxWantDigestsAndServerTimeouts(t *testing.T) {
 	reg, err := reconcile.NewRegistry(sNeg, blockNeg)
 	require.NoError(t, err)
 
-	engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Registry:       reg,
 		Codec:          reconcile.JSONCodec[string]{},
 		Auth:           reconcile.NoopAuthenticator,
@@ -560,7 +560,7 @@ func TestEngine_UnknownProtocol(t *testing.T) {
 
 	store, err := ratelessIBLT.NewReconcilableStore(digestmaps.MustDefaultHasher[string]())
 	require.NoError(t, err)
-	eng, err := reconcile.NewEngine(store, reconcile.Config[string]{
+	eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 		Negotiator: store.Negotiator(),
 		Registry:   reg,
 		Codec:      reconcile.JSONCodec[string]{},
@@ -615,7 +615,7 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	/// -------------------------------------------------------------------------------------
 
 	/// register engines --------------------------------------------------------------------
-	engRibltB, err := reconcile.NewEngine(ribltB, reconcile.Config[string]{
+	engRibltB, err := reconcile.NewStoreReconcilerEngine(ribltB, reconcile.Config[string]{
 		Negotiator: ribltB.Negotiator(),
 		Registry:   reg,
 		Codec:      reconcile.JSONCodec[string]{},
@@ -625,7 +625,7 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 		StoreID:    "store-riblt",
 	})
 	require.NoError(t, err)
-	engNaiveB, err := reconcile.NewEngine(naiveB, reconcile.Config[string]{
+	engNaiveB, err := reconcile.NewStoreReconcilerEngine(naiveB, reconcile.Config[string]{
 		Negotiator: naiveB.Negotiator(),
 		Registry:   reg,
 		Codec:      reconcile.JSONCodec[string]{},
@@ -644,7 +644,7 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	addr, cc := startLoopbackMux(t, mux)
 	connProv := func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil }
 
-	engRibltA, err := reconcile.NewEngine(ribltA, reconcile.Config[string]{
+	engRibltA, err := reconcile.NewStoreReconcilerEngine(ribltA, reconcile.Config[string]{
 		Negotiator:   ribltA.Negotiator(),
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: connProv,
@@ -653,7 +653,7 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 		StoreID:      "store-riblt",
 	})
 	require.NoError(t, err)
-	engNaiveA, err := reconcile.NewEngine(naiveA, reconcile.Config[string]{
+	engNaiveA, err := reconcile.NewStoreReconcilerEngine(naiveA, reconcile.Config[string]{
 		Negotiator:   naiveA.Negotiator(),
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: connProv,
@@ -683,7 +683,7 @@ func TestEngine_RegistryMuxAndMixedProtocols(t *testing.T) {
 	// outbound riblt --> inbound naive store switches to riblt
 	_, _, err = ribltA.Insert("cross-proto-item")
 	require.NoError(t, err)
-	crossEngA, err := reconcile.NewEngine(ribltA, reconcile.Config[string]{
+	crossEngA, err := reconcile.NewStoreReconcilerEngine(ribltA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(), // naive negotiator
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: connProv,
@@ -713,7 +713,7 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 		},
 	}
 
-	engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: naive.NewNegotiator(),
 		Codec:      reconcile.JSONCodec[string]{},
 		Auth:       reconcile.NoopAuthenticator,
@@ -733,7 +733,7 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 	require.NoError(t, mux.RegisterStore("data", engB))
 	addr, cc := startLoopbackMux(t, mux)
 
-	engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	engA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(),
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
@@ -770,7 +770,7 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 	_, _, err = storeB.Insert("from-b-valid")
 	require.NoError(t, err)
 	detA := &testutil.RecordingDetector[string]{}
-	engA2, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	engA2, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   naive.NewNegotiator(),
 		Codec:        reconcile.JSONCodec[string]{},
 		ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
@@ -794,7 +794,7 @@ func TestEngine_ErrIgnoreSkipsWithoutMisbehaviorOrAbort(t *testing.T) {
 }
 
 // failingStore wraps a ReverseIndexStore and injects controlled errors on Insert,
-// GetByDigest, or DigestsCopy to verify storage error propagation across Engine and ratelessIBLT.
+// GetByDigest, or DigestsCopy to verify storage error propagation across StoreReconcilerEngine and ratelessIBLT.
 type failingStore[T any] struct {
 	digestmaps.ReverseIndexStore[T, digestmaps.DigestSymbol]
 	insertErr      error
@@ -831,7 +831,7 @@ func TestEngine_StoreErrorPropagation(t *testing.T) {
 		storeA := &failingStore[string]{ReverseIndexStore: baseA, getByDigestErr: readErr}
 		storeB := newTestStore(t)
 
-		engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+		engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 			Negotiator: naive.NewNegotiator(),
 			Codec:      reconcile.JSONCodec[string]{},
 			Auth:       reconcile.NoopAuthenticator,
@@ -844,7 +844,7 @@ func TestEngine_StoreErrorPropagation(t *testing.T) {
 		require.NoError(t, mux.RegisterStore("data", engB))
 		addr, cc := startLoopbackMux(t, mux)
 
-		engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+		engA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 			Negotiator:   naive.NewNegotiator(),
 			Codec:        reconcile.JSONCodec[string]{},
 			ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
@@ -872,7 +872,7 @@ func TestEngine_StoreErrorPropagation(t *testing.T) {
 		require.ErrorIs(t, err, scanErr)
 
 		storeB := newTestStore(t)
-		engB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+		engB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 			Negotiator: naive.NewNegotiator(),
 			Codec:      reconcile.JSONCodec[string]{},
 			Auth:       reconcile.NoopAuthenticator,
@@ -885,7 +885,7 @@ func TestEngine_StoreErrorPropagation(t *testing.T) {
 		require.NoError(t, mux.RegisterStore("data", engB))
 		addr, cc := startLoopbackMux(t, mux)
 
-		engA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+		engA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 			Negotiator:   naive.NewNegotiator(),
 			Codec:        reconcile.JSONCodec[string]{},
 			ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },

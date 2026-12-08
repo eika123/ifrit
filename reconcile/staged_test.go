@@ -57,7 +57,7 @@ func TestStagedPromotion_ProtocolAgnosticAndCapabilitySignaling(t *testing.T) {
 	require.Error(t, err)
 
 	// 2. Both ratelessIBLT and naive wrappers preserve capability signaling, atomic promotion,
-	//    and Engine.Store() access cleanly.
+	//    and StoreReconcilerEngine.Store() access cleanly.
 	protocols := []struct {
 		name string
 		wrap func(digestmaps.ReverseIndexStore[string, digestmaps.DigestSymbol]) (reconcile.Store[string], error)
@@ -77,7 +77,7 @@ func TestStagedPromotion_ProtocolAgnosticAndCapabilitySignaling(t *testing.T) {
 		{
 			name: "unwrapped",
 			wrap: func(base digestmaps.ReverseIndexStore[string, digestmaps.DigestSymbol]) (reconcile.Store[string], error) {
-				// Wrap via naive outside Engine test, or return raw base for direct test:
+				// Wrap via naive outside StoreReconcilerEngine test, or return raw base for direct test:
 				return nil, nil
 			},
 		},
@@ -110,7 +110,7 @@ func TestStagedPromotion_ProtocolAgnosticAndCapabilitySignaling(t *testing.T) {
 				neg = wrapped.Negotiator()
 			}
 
-			eng, err := reconcile.NewEngine(store, reconcile.Config[string]{
+			eng, err := reconcile.NewStoreReconcilerEngine(store, reconcile.Config[string]{
 				Negotiator: neg,
 				Codec:      reconcile.DefaultItemCodec[string](),
 				Detector:   reconcile.AcceptAll[string](),

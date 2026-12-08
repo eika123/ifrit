@@ -81,7 +81,7 @@ func benchmarkStrategy(b *testing.B, strategy string, sharedCount, diffCount int
 	mux := reconcile.NewMux()
 	mux.Register(srv)
 
-	recB, err := reconcile.NewEngine(storeB, reconcile.Config[string]{
+	recB, err := reconcile.NewStoreReconcilerEngine(storeB, reconcile.Config[string]{
 		Negotiator: storeB.Negotiator(),
 		Codec:      reconcile.DefaultItemCodec[string](),
 		Auth:       reconcile.NoopAuthenticator,
@@ -105,7 +105,7 @@ func benchmarkStrategy(b *testing.B, strategy string, sharedCount, diffCount int
 	}
 	b.Cleanup(func() { _ = cc.Close() })
 
-	recA, err := reconcile.NewEngine(storeA, reconcile.Config[string]{
+	recA, err := reconcile.NewStoreReconcilerEngine(storeA, reconcile.Config[string]{
 		Negotiator:   storeA.Negotiator(),
 		Codec:        reconcile.DefaultItemCodec[string](),
 		ConnProvider: func(context.Context, string) (grpc.ClientConnInterface, error) { return cc, nil },
