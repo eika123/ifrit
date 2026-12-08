@@ -178,9 +178,9 @@ func (c *negotiationStream) Recv() ([]byte, error) {
 }
 
 // DrainPeer discards any remaining in-flight Phase 1 Negotiate frames (for example, coded
-// symbols sent by a rateless initiator before it observed Decoded) until the peer's Done
-// barrier arrives, aligning the stream at the exact Phase 1 -> Phase 2 frame boundary
-// while bounding drained frames and bytes against DoS.
+// symbols sent by a rateless initiator before it observes evidence of a successful decode)
+// until the peer's Done barrier arrives, aligning the stream at the exact Phase 1 -> Phase 2
+// frame boundary while bounding drained frames and bytes against DoS.
 func (c *negotiationStream) DrainPeer(ctx context.Context, maxFrames int, maxBytes int64) error {
 	frames := 0
 	var bytesDrained int64

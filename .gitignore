@@ -79,3 +79,4 @@ assets/.videos/*
 assets/blobdata
 assets/.blobdata
 scripts/diagrammers/diagrams/*
+coverage*.txt
