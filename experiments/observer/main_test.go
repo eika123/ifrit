@@ -7,7 +7,7 @@ import (
 	"unsafe"
 
 	pb "github.com/eika123/ifrit/protobuf"
-	"github.com/golang/protobuf/proto"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestHostEndianness checks the memory layout of the host machine.

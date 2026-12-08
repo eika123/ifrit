@@ -11,8 +11,8 @@ import (
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/crypto"
 	pb "github.com/eika123/ifrit/protobuf"
-	"github.com/golang/protobuf/proto"
 	log "github.com/inconshreveable/log15"
+	"google.golang.org/protobuf/proto"
 )
 
 // Fingerprints returns the current 8-byte store fingerprints for UDP Pong replies.

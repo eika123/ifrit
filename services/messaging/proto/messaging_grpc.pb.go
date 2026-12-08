@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v3.21.12
-// source: messaging.proto
+// source: services/messaging/proto/messaging.proto
 
 package messagingpb
 
@@ -150,5 +150,5 @@ var Messaging_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "messaging.proto",
+	Metadata: "services/messaging/proto/messaging.proto",
 }

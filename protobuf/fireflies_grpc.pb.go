@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v3.21.12
-// source: fireflies.proto
+// source: protobuf/fireflies.proto
 
 package proto
 
@@ -117,5 +117,5 @@ var Fireflies_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
-	Metadata: "fireflies.proto",
+	Metadata: "protobuf/fireflies.proto",
 }

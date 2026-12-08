@@ -17,11 +17,11 @@ import (
 	"github.com/eika123/ifrit/reconcile"
 	"github.com/eika123/ifrit/reconcile/naive"
 	"github.com/eika123/ifrit/reconcile/ratelessIBLT"
-	"github.com/golang/protobuf/proto"
 	log "github.com/inconshreveable/log15"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const (

@@ -5,7 +5,7 @@ import (
 
 	"github.com/eika123/ifrit/crypto"
 	pb "github.com/eika123/ifrit/protobuf"
-	"github.com/golang/protobuf/proto"
+	"google.golang.org/protobuf/proto"
 )
 
 // NewNote builds and ECDSA-signs a protobuf Note for tests.

@@ -76,12 +76,12 @@ check: fmt vet build test test-race
 
 # Recompile all protobuf definitions
 [group('protobuf')]
-proto: proto-gossip proto-reconcile proto-blobdht
+proto: proto-fireflies proto-reconcile proto-blobdht proto-messaging
 
-# Recompile core gossip protobuf definitions
+# Recompile core Fireflies protobuf definitions
 [group('protobuf')]
-proto-gossip:
-    protoc -I protobuf --go_out=plugins=grpc,paths=source_relative:protobuf protobuf/gossip.proto
+proto-fireflies:
+    protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. protobuf/fireflies.proto
 
 # Recompile unified set-reconciliation protobuf definitions
 [group('protobuf')]
@@ -92,6 +92,11 @@ proto-reconcile:
 [group('protobuf')]
 proto-blobdht:
     protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. services/blobdht/proto/blobdht.proto
+
+# Recompile messaging protobuf definitions
+[group('protobuf')]
+proto-messaging:
+    protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. services/messaging/proto/messaging.proto
 
 [group('local')]
 tui-gossip *args:

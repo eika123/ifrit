@@ -11,10 +11,10 @@ import (
 
 	pb "github.com/eika123/ifrit/protobuf"
 	reconpb "github.com/eika123/ifrit/reconcile/proto"
-	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 type mockInvoker struct {

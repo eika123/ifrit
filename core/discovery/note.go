@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	pb "github.com/eika123/ifrit/protobuf"
-	gpb "github.com/golang/protobuf/proto"
+	gpb "google.golang.org/protobuf/proto"
 )
 
 type Note struct {
