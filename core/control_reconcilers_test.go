@@ -207,15 +207,15 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	require.True(t, nodeA.IsDivergent(peerBOnA))
+	require.True(t, nodeA.isDivergent(peerBOnA))
 
 	err = nodeA.reconcilePeerStores(ctx, peerBOnA)
 	require.NoError(t, err)
 
 	// 1. All control stores and data store converged.
-	assert.Equal(t, nodeA.CertFingerprint(), nodeB.CertFingerprint())
+	assert.Equal(t, nodeA.view.CertFingerprint(), nodeB.view.CertFingerprint())
 	assert.Equal(t, nodeA.view.NoteStore().Fingerprint(), nodeB.view.NoteStore().Fingerprint())
-	assert.Equal(t, nodeA.AccusationFingerprint(), nodeB.AccusationFingerprint())
+	assert.Equal(t, nodeA.view.AccusationFingerprint(), nodeB.view.AccusationFingerprint())
 	assert.Equal(t, dataStoreA.Fingerprint(), dataStoreB.Fingerprint())
 	assert.Equal(t, 3, dataStoreA.Size())
 	assert.Equal(t, 3, dataStoreB.Size())
@@ -227,7 +227,7 @@ func TestControlReconcilers_SequentialControlAndConcurrentData(t *testing.T) {
 	assert.Equal(t, []string{storeIDCerts, storeIDNotes, storeIDAccs}, applyOrder)
 
 	// 3. Peer fingerprints updated on Node A -> no longer divergent.
-	assert.False(t, nodeA.IsDivergent(peerBOnA))
+	assert.False(t, nodeA.isDivergent(peerBOnA))
 }
 
 func validAllRingsMask(numRings uint32) uint32 {
@@ -582,11 +582,11 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	// 1. When fingerprints match, Node.gossip() must not reconcile.
 	peerBOnA.SetFingerprints(
 		nodeA.FingerprintData(),
-		nodeA.AccusationFingerprintBytes(),
-		nodeA.ViewFingerprintBytes(),
-		nodeA.ServiceFingerprintBytes(),
+		nodeA.accusationFingerprintBytes(),
+		nodeA.viewFingerprintBytes(),
+		nodeA.serviceFingerprintBytes(),
 	)
-	require.False(t, nodeA.IsDivergent(peerBOnA))
+	require.False(t, nodeA.isDivergent(peerBOnA))
 	nodeA.gossip()
 	assert.Equal(t, 0, dataStoreB.Size())
 
@@ -595,7 +595,7 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, nodeB.view.RemoveTestFull(string(certA.SubjectKeyId)))
 	require.Nil(t, nodeB.view.Peer(string(certA.SubjectKeyId)))
-	require.True(t, nodeA.IsDivergent(peerBOnA))
+	require.True(t, nodeA.isDivergent(peerBOnA))
 
 	nodeA.gossip()
 
@@ -603,7 +603,7 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	_, ok, err := dataStoreB.Contains("item-from-a")
 	require.NoError(t, err)
 	assert.True(t, ok, "Node.gossip() must re-admit via thin Spread and converge data store")
-	assert.False(t, nodeA.IsDivergent(peerBOnA), "Node.gossip() must update peer fingerprints and clear divergence")
+	assert.False(t, nodeA.isDivergent(peerBOnA), "Node.gossip() must update peer fingerprints and clear divergence")
 }
 
 func TestControlReconcilers_CrossedWiresTieBreaker(t *testing.T) {
@@ -628,25 +628,25 @@ func TestControlReconcilers_CrossedWiresTieBreaker(t *testing.T) {
 	defer cancel()
 
 	// 1. Low-ID node holds active outbound gate for high-ID node -> high-ID inbound request must be aborted (codes.Aborted).
-	require.True(t, lowNode.PeerGate().TryAquireOutbound(highNode.self.Id))
+	require.True(t, lowNode.peerGate.TryAquireOutbound(highNode.self.Id))
 
 	err := highNode.reconcilePeerStores(ctx, lowPeerOnHigh)
 	require.Error(t, err)
 	var se interface{ GRPCStatus() *status.Status }
 	require.ErrorAs(t, err, &se)
 	assert.Equal(t, codes.Aborted, se.GRPCStatus().Code())
-	lowNode.PeerGate().ReleaseOutbound(highNode.self.Id)
-	assert.True(t, lowNode.PeerGate().IsIdle(highNode.self.Id))
-	assert.Equal(t, 0, lowNode.PeerGate().Len())
+	lowNode.peerGate.ReleaseOutbound(highNode.self.Id)
+	assert.True(t, lowNode.peerGate.IsIdle(highNode.self.Id))
+	assert.Equal(t, 0, lowNode.peerGate.Len())
 
 	// 2. High-ID node holds outbound gate for low-ID node -> low-ID inbound request wins,
 	//    high-ID yields cleanly, and releasing high-ID's outbound afterwards prunes back to idle.
-	require.True(t, highNode.PeerGate().TryAquireOutbound(lowNode.self.Id))
+	require.True(t, highNode.peerGate.TryAquireOutbound(lowNode.self.Id))
 
 	require.NoError(t, lowNode.reconcilePeerStores(ctx, highPeerOnLow))
-	highNode.PeerGate().ReleaseOutbound(lowNode.self.Id)
-	assert.True(t, highNode.PeerGate().IsIdle(lowNode.self.Id))
-	assert.Equal(t, 0, highNode.PeerGate().Len())
+	highNode.peerGate.ReleaseOutbound(lowNode.self.Id)
+	assert.True(t, highNode.peerGate.IsIdle(lowNode.self.Id))
+	assert.Equal(t, 0, highNode.peerGate.Len())
 }
 
 type errRecordingReconciler struct {
@@ -708,8 +708,8 @@ func TestControlReconcilers_ConcurrentCrossedWiresGossip(t *testing.T) {
 	highNode.certReconciler = highCertRec
 	highNode.dataStoreReconciler = highDataRec
 
-	require.True(t, lowNode.IsDivergent(highPeerOnLow))
-	require.True(t, highNode.IsDivergent(lowPeerOnHigh))
+	require.True(t, lowNode.isDivergent(highPeerOnLow))
+	require.True(t, highNode.isDivergent(lowPeerOnHigh))
 
 	// Fire both nodes' gossip() concurrently against each other behind a barrier.
 	start := make(chan struct{})
@@ -739,10 +739,10 @@ func TestControlReconcilers_ConcurrentCrossedWiresGossip(t *testing.T) {
 	}
 
 	// Both gates must return cleanly to idle with no leaked entries.
-	assert.True(t, lowNode.PeerGate().IsIdle(highNode.self.Id))
-	assert.True(t, highNode.PeerGate().IsIdle(lowNode.self.Id))
-	assert.Equal(t, 0, lowNode.PeerGate().Len())
-	assert.Equal(t, 0, highNode.PeerGate().Len())
+	assert.True(t, lowNode.peerGate.IsIdle(highNode.self.Id))
+	assert.True(t, highNode.peerGate.IsIdle(lowNode.self.Id))
+	assert.Equal(t, 0, lowNode.peerGate.Len())
+	assert.Equal(t, 0, highNode.peerGate.Len())
 
 	// Even if highNode aborted mid-round, lowNode's bidirectional session converged both stores.
 	assert.Equal(t, 2, storeLow.Size())
@@ -753,7 +753,7 @@ func TestControlReconcilers_ConcurrentCrossedWiresGossip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, hasLowOnHigh)
 	assert.True(t, hasHighOnLow)
-	assert.False(t, lowNode.IsDivergent(highPeerOnLow))
+	assert.False(t, lowNode.isDivergent(highPeerOnLow))
 }
 
 func TestControlReconcilers_NaiveStrategyEndToEnd(t *testing.T) {
@@ -807,8 +807,8 @@ func TestControlReconcilers_NaiveStrategyEndToEnd(t *testing.T) {
 	RegisterDataStore(highNode, storeHigh)
 	storeHigh.Insert("naive-high-item")
 
-	require.True(t, lowNode.IsDivergent(highPeerOnLow))
-	require.True(t, highNode.IsDivergent(lowPeerOnHigh))
+	require.True(t, lowNode.isDivergent(highPeerOnLow))
+	require.True(t, highNode.isDivergent(lowPeerOnHigh))
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -826,13 +826,13 @@ func TestControlReconcilers_NaiveStrategyEndToEnd(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	assert.True(t, lowNode.PeerGate().IsIdle(highNode.self.Id))
-	assert.True(t, highNode.PeerGate().IsIdle(lowNode.self.Id))
-	assert.Equal(t, 0, lowNode.PeerGate().Len())
-	assert.Equal(t, 0, highNode.PeerGate().Len())
+	assert.True(t, lowNode.peerGate.IsIdle(highNode.self.Id))
+	assert.True(t, highNode.peerGate.IsIdle(lowNode.self.Id))
+	assert.Equal(t, 0, lowNode.peerGate.Len())
+	assert.Equal(t, 0, highNode.peerGate.Len())
 	assert.Equal(t, 2, storeLow.Size())
 	assert.Equal(t, 2, storeHigh.Size())
-	assert.False(t, lowNode.IsDivergent(highPeerOnLow))
+	assert.False(t, lowNode.isDivergent(highPeerOnLow))
 }
 
 func TestControlReconcilers_SingleVerifyPerItem(t *testing.T) {
@@ -924,7 +924,7 @@ func TestControlReconcilers_BenignSemanticRejectionsConverge(t *testing.T) {
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
 
 	assert.Equal(t, nodeA.view.NoteStore().Fingerprint(), nodeB.view.NoteStore().Fingerprint())
-	assert.Equal(t, nodeA.AccusationFingerprint(), nodeB.AccusationFingerprint())
+	assert.Equal(t, nodeA.view.AccusationFingerprint(), nodeB.view.AccusationFingerprint())
 	activeC, ok := nodeB.view.ActiveNote(string(certC.SubjectKeyId))
 	require.True(t, ok)
 	assert.Equal(t, uint64(4), activeC.Epoch())

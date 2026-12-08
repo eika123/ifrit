@@ -43,7 +43,7 @@ func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
 	pong1, err := n.fd.ps.Ping(conn.LocalAddr().String(), &pb.Ping{Nonce: []byte("n1")})
 	require.NoError(t, err)
 	require.Len(t, pong1.GetFingerprintView(), 8)
-	assert.Equal(t, uint64(n.ViewFingerprint()), binary.BigEndian.Uint64(pong1.GetFingerprintView()))
+	assert.Equal(t, uint64(n.view.Fingerprint()), binary.BigEndian.Uint64(pong1.GetFingerprintView()))
 
 	// Initial empty accusation set -> accusation fingerprint 0
 	require.Len(t, pong1.GetFingerprintAccusations(), 8)
@@ -58,7 +58,7 @@ func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pong2.GetFingerprintAccusations(), 8)
 	assert.NotEqual(t, pong1.GetFingerprintAccusations(), pong2.GetFingerprintAccusations())
-	assert.Equal(t, uint64(n.AccusationFingerprint()), binary.BigEndian.Uint64(pong2.GetFingerprintAccusations()))
+	assert.Equal(t, uint64(n.view.AccusationFingerprint()), binary.BigEndian.Uint64(pong2.GetFingerprintAccusations()))
 }
 
 func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
@@ -83,7 +83,7 @@ func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
 
 	// Register a typed reconcilable data store with items
 	hasher := digestmaps.MustDefaultHasher[string]()
-	store, err := ratelessIBLT.NewReconcilableStore[string](hasher)
+	store, err := ratelessIBLT.NewReconcilableStore(hasher)
 	require.NoError(t, err)
 
 	store.Insert("item-alpha")
@@ -354,22 +354,22 @@ func TestNode_GossipStateDivergenceCheck(t *testing.T) {
 	require.NoError(t, err)
 	p1.Addr = "peer1-addr"
 	p1.SetFingerprintData(n.FingerprintData())
-	p1.SetFingerprintAccusations(n.AccusationFingerprintBytes())
-	p1.SetFingerprintView(n.ViewFingerprintBytes())
-	p1.SetFingerprintServices(n.ServiceFingerprintBytes())
+	p1.SetFingerprintAccusations(n.accusationFingerprintBytes())
+	p1.SetFingerprintView(n.viewFingerprintBytes())
+	p1.SetFingerprintServices(n.serviceFingerprintBytes())
 
 	p2, _, err := createTestPeer()
 	require.NoError(t, err)
 	p2.Addr = "peer2-addr"
 	p2.SetFingerprintData(n.FingerprintData())
-	p2.SetFingerprintAccusations(n.AccusationFingerprintBytes())
-	p2.SetFingerprintView(n.ViewFingerprintBytes())
-	p2.SetFingerprintServices(n.ServiceFingerprintBytes())
+	p2.SetFingerprintAccusations(n.accusationFingerprintBytes())
+	p2.SetFingerprintView(n.viewFingerprintBytes())
+	p2.SetFingerprintServices(n.serviceFingerprintBytes())
 
 	n.view.AddLive(p1)
 	n.view.AddLive(p2)
 
-	// Initially, peers have matching fingerprints -> IsDivergent returns false
+	// Initially, peers have matching fingerprints -> isDivergent returns false
 	n.gossip()
 	assert.Empty(t, rec.takeAddrs(), "In-sync peers should not be reconciled")
 	assert.Empty(t, dataRec.takeAddrs(), "In-sync peers should not reconcile data")
@@ -389,7 +389,7 @@ func TestNode_GossipStateDivergenceCheck(t *testing.T) {
 	assert.Equal(t, []string{"peer2-addr"}, rec.takeAddrs(), "Only divergent peer p2 should be reconciled")
 
 	// Bring p2 back into sync with local node
-	p2.SetFingerprintAccusations(n.AccusationFingerprintBytes())
+	p2.SetFingerprintAccusations(n.accusationFingerprintBytes())
 
 	// Make p2 divergent in View
 	p2.SetFingerprintView([]byte("different-view"))
@@ -412,10 +412,10 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 	RegisterDataStore(n, store)
 
 	// Seed view fingerprints matching n's local cert ^ note.
-	localCertFP := n.CertFingerprintBytes()
+	localCertFP := digestmaps.EncodeDigestSymbol(n.view.CertFingerprint())
 	localNoteFP := make([]byte, 8)
 	binary.BigEndian.PutUint64(localNoteFP, uint64(n.view.NoteStore().Fingerprint()))
-	localAccFP := n.AccusationFingerprintBytes()
+	localAccFP := n.accusationFingerprintBytes()
 	localDataFP := n.FingerprintData()
 
 	certRec := &stubStoreReconciler{
@@ -446,15 +446,15 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 	p.Addr = "peer-addr"
 	p.SetFingerprintData([]byte("initial-diff"))
 	p.SetFingerprintAccusations(localAccFP)
-	p.SetFingerprintView(n.ViewFingerprintBytes())
-	p.SetFingerprintServices(n.ServiceFingerprintBytes())
+	p.SetFingerprintView(n.viewFingerprintBytes())
+	p.SetFingerprintServices(n.serviceFingerprintBytes())
 	n.view.AddLive(p)
 
 	n.gossip()
 	assert.Equal(t, []string{"peer-addr"}, dataRec.takeAddrs())
 
 	// Fingerprint on peer should now be updated to local
-	assert.False(t, n.IsDivergent(p), "Peer should no longer be divergent after summary fingerprints are stored")
+	assert.False(t, n.isDivergent(p), "Peer should no longer be divergent after summary fingerprints are stored")
 
 	// Next gossip tick should NOT trigger reconciliation
 	n.gossip()
@@ -488,24 +488,24 @@ func TestNode_GossipPeerReconcileSessionFlow(t *testing.T) {
 	installStubReconcilers(n, certRec, &stubStoreReconciler{}, &stubStoreReconciler{}, &stubStoreReconciler{})
 
 	// 1. Concurrency guard: while outbound gate is held, gossip tick skips peer.
-	require.True(t, n.PeerGate().TryAquireOutbound(p.Id))
+	require.True(t, n.peerGate.TryAquireOutbound(p.Id))
 
 	n.gossip()
 	assert.Empty(t, certRec.takeAddrs(), "Peer must be skipped while session is busy")
-	n.PeerGate().ReleaseOutbound(p.Id)
+	n.peerGate.ReleaseOutbound(p.Id)
 
 	// 2. Normal gossip completes and returns gate to idle (and prunes map entry).
 	n.gossip()
 	assert.Equal(t, []string{"peer-divergent-addr"}, certRec.takeAddrs())
-	assert.True(t, n.PeerGate().IsIdle(p.Id))
-	assert.Equal(t, 0, n.PeerGate().Len())
+	assert.True(t, n.peerGate.IsIdle(p.Id))
+	assert.Equal(t, 0, n.peerGate.Len())
 
 	// 3. Reconciler error also releases gate cleanly back to idle.
 	p.SetFingerprintData([]byte("diverged-again"))
 	recErr = errors.New("network dial failure")
 	n.gossip()
-	assert.True(t, n.PeerGate().IsIdle(p.Id))
-	assert.Equal(t, 0, n.PeerGate().Len())
+	assert.True(t, n.peerGate.IsIdle(p.Id))
+	assert.Equal(t, 0, n.peerGate.Len())
 }
 
 // -----------------------------------------------------------------------------

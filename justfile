@@ -49,16 +49,17 @@ tidy:
     go mod tidy -C scripts/diagrammers
 
 # Run tests with coverage (ignores testutil and protobuf packages)
+# Usage: just cover [exclude_examples=true] [exclude_experiments=true]
 [group('development')]
-cover exclude_examples='false' exclude_experiments='false':
+cover *args='':
     @trap 'rm -f coverage.out' EXIT; \
     pattern='/(testutil|protobuf|proto'; \
-    if [ "{{exclude_examples}}" = "true" ]; then \
-        pattern="$pattern|examples"; \
-    fi; \
-    if [ "{{exclude_experiments}}" = "true" ]; then \
-        pattern="$pattern|experiments"; \
-    fi; \
+    for arg in "$@"; do \
+        case "$arg" in \
+            exclude_examples=true) pattern="$pattern|examples" ;; \
+            exclude_experiments=true) pattern="$pattern|experiments" ;; \
+        esac; \
+    done; \
     pattern="$pattern)(/|$)"; \
     pkgs=$(go list ./... | grep -vE "$pattern"); \
     go test -count=1 -coverprofile=coverage.out $pkgs && \

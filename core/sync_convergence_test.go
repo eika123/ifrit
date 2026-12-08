@@ -211,7 +211,7 @@ func TestSync_TwoNodeDataConvergence(t *testing.T) {
 
 	// 6. Verify single-round quiescence: subsequent gossip detects in-sync and skips transfer
 	nodeA.gossip()
-	assert.False(t, nodeA.IsDivergent(peerBOnA), "Node A must recognize Node B is in sync")
+	assert.False(t, nodeA.isDivergent(peerBOnA), "Node A must recognize Node B is in sync")
 }
 
 func TestSync_BidirectionalMutualConvergence(t *testing.T) {
@@ -273,8 +273,8 @@ func TestSync_BidirectionalMutualConvergence(t *testing.T) {
 	// Both sides in sync
 	nodeA.gossip()
 	nodeB.gossip()
-	assert.False(t, nodeA.IsDivergent(peerBOnA))
-	assert.False(t, nodeB.IsDivergent(peerAOnB))
+	assert.False(t, nodeA.isDivergent(peerBOnA))
+	assert.False(t, nodeB.isDivergent(peerAOnB))
 }
 
 func TestSync_TelemetryAccountingDuringConvergence(t *testing.T) {
@@ -397,10 +397,10 @@ func TestSync_NewPeerNetworkIntegration(t *testing.T) {
 	require.NotNil(t, peerAOnB, "Node B must have Peer object for Node A")
 
 	// 5. Verify Node B has converged on Node A's control fingerprints
-	assert.Equal(t, nodeA.CertFingerprintBytes(), nodeB.CertFingerprintBytes(),
+	assert.Equal(t, digestmaps.EncodeDigestSymbol(nodeA.view.CertFingerprint()), digestmaps.EncodeDigestSymbol(nodeB.view.CertFingerprint()),
 		"Certificate fingerprints must match after bootstrap reconciliation")
-	assert.Equal(t, nodeA.ViewFingerprintBytes(), nodeB.ViewFingerprintBytes(),
+	assert.Equal(t, nodeA.viewFingerprintBytes(), nodeB.viewFingerprintBytes(),
 		"View fingerprints must match after bootstrap reconciliation")
-	assert.Equal(t, nodeA.AccusationFingerprintBytes(), nodeB.AccusationFingerprintBytes(),
+	assert.Equal(t, nodeA.accusationFingerprintBytes(), nodeB.accusationFingerprintBytes(),
 		"Accusation fingerprints must match after bootstrap reconciliation")
 }

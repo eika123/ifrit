@@ -238,7 +238,7 @@ func TestAdversarialPolicy_DropIncomingRebuttal_TriggersExtraReconciliationRound
 	defer cancel()
 
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
-	_, _, viewDiff, _ := nodeA.DivergentSets(peerBOnA)
+	_, _, viewDiff, _ := nodeA.divergentSets(peerBOnA)
 	require.False(t, viewDiff, "baseline views must be converged before accusation")
 
 	// nodeB has an active accusation against nodeA at epoch 1.
@@ -261,29 +261,29 @@ func TestAdversarialPolicy_DropIncomingRebuttal_TriggersExtraReconciliationRound
 	// nodeA produces a real higher-epoch rebuttal self-note (epoch 2) via ShouldRebuttal.
 	require.True(t, nodeA.view.ShouldRebuttal(1, 1))
 	require.Equal(t, uint64(2), nodeA.view.SelfNote().Epoch())
-	_, _, viewDiff, _ = nodeA.DivergentSets(peerBOnA)
+	_, _, viewDiff, _ = nodeA.divergentSets(peerBOnA)
 	require.True(t, viewDiff)
 
 	// Round 1: nodeB drops the rebuttal via ErrIgnore; SyncComplete reports nodeB's
 	// unchanged fingerprint, so nodeA STILL sees nodeB's view as divergent.
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
 	assert.Equal(t, int32(1), attempts.Load())
-	_, _, viewDiff, _ = nodeA.DivergentSets(peerBOnA)
+	_, _, viewDiff, _ = nodeA.divergentSets(peerBOnA)
 	assert.True(t, viewDiff, "round 1: nodeA must remain view-divergent after nodeB dropped rebuttal")
 	assert.NotEmpty(t, nodeB.view.ActiveAccusationsForPeer(peerAOnB), "round 1: accusation must still be active on nodeB")
 
 	// Round 2: nodeB drops again -> still divergent.
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
 	assert.Equal(t, int32(2), attempts.Load())
-	_, _, viewDiff, _ = nodeA.DivergentSets(peerBOnA)
+	_, _, viewDiff, _ = nodeA.divergentSets(peerBOnA)
 	assert.True(t, viewDiff, "round 2: nodeA must remain view-divergent after nodeB dropped rebuttal")
 
 	// Round 3: nodeB accepts the rebuttal -> fingerprints match and accusation is cleared.
 	require.NoError(t, nodeA.reconcilePeerStores(ctx, peerBOnA))
 	assert.Equal(t, int32(3), attempts.Load())
-	_, _, viewDiff, _ = nodeA.DivergentSets(peerBOnA)
+	_, _, viewDiff, _ = nodeA.divergentSets(peerBOnA)
 	assert.False(t, viewDiff, "round 3: nodeA and nodeB views must converge once rebuttal is accepted")
-	assert.Equal(t, nodeA.ViewFingerprintBytes(), peerBOnA.FingerprintView())
+	assert.Equal(t, nodeA.viewFingerprintBytes(), peerBOnA.FingerprintView())
 	assert.Empty(t, nodeB.view.ActiveAccusationsForPeer(peerAOnB), "round 3: accepted rebuttal must clear active accusation on nodeB")
 	activeNote, ok := nodeB.view.ActiveNote(peerAOnB.Id)
 	require.True(t, ok)

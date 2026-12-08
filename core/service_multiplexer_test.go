@@ -53,9 +53,9 @@ func TestControlReconcilers_DataErrorDoesNotBlockControlOrServiceFingerprints(t 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "simulated ifrit/data failure")
 
-	assert.Equal(t, nodeB.ViewFingerprintBytes(), peerBOnA.FingerprintView(), "viewFP must update despite ifrit/data error")
-	assert.Equal(t, nodeB.AccusationFingerprintBytes(), peerBOnA.FingerprintAccusations(), "accFP must update despite ifrit/data error")
-	assert.Equal(t, nodeB.ServiceFingerprintBytes(), peerBOnA.FingerprintServices(), "serviceFP must update despite ifrit/data error")
+	assert.Equal(t, nodeB.viewFingerprintBytes(), peerBOnA.FingerprintView(), "viewFP must update despite ifrit/data error")
+	assert.Equal(t, nodeB.accusationFingerprintBytes(), peerBOnA.FingerprintAccusations(), "accFP must update despite ifrit/data error")
+	assert.Equal(t, nodeB.serviceFingerprintBytes(), peerBOnA.FingerprintServices(), "serviceFP must update despite ifrit/data error")
 	assert.Len(t, nodeA.ServiceMembers("dht"), 1, "nodeA must discover nodeB's dht service despite ifrit/data error")
 }
 

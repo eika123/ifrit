@@ -19,9 +19,9 @@ import (
 func (n *Node) Fingerprints() Fingerprints {
 	return Fingerprints{
 		Data:        n.FingerprintData(),
-		Accusations: n.AccusationFingerprintBytes(),
-		View:        n.ViewFingerprintBytes(),
-		Services:    n.ServiceFingerprintBytes(),
+		Accusations: n.accusationFingerprintBytes(),
+		View:        n.viewFingerprintBytes(),
+		Services:    n.serviceFingerprintBytes(),
 	}
 }
 

@@ -551,7 +551,7 @@ func (n *Node) reconcilePeerStores(ctx context.Context, peer *discovery.Peer) er
 		return errors.New("reconcilePeerStores: peer cannot be nil")
 	}
 
-	dataDiff, accDiff, viewDiff, serviceDiff := n.DivergentSets(peer)
+	dataDiff, accDiff, viewDiff, serviceDiff := n.divergentSets(peer)
 	runHostCtrl := viewDiff || accDiff
 
 	n.dataReconcilerMutex.RLock()
@@ -915,7 +915,7 @@ func (n *Node) gossipWithStoreReconcilers() {
 	var wg sync.WaitGroup
 
 	for _, peer := range neighbours {
-		if !n.IsDivergent(peer) {
+		if !n.isDivergent(peer) {
 			continue
 		}
 
