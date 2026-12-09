@@ -75,6 +75,11 @@ if [[ "$INCLUDE_SERVICES" == true ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if ! command -v d2 >/dev/null 2>&1; then
+  echo "Error: d2 is not installed. Install it from https://d2lang.com/tour/install/" >&2
+  exit 1
+fi
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUTPUT_DIR="$SCRIPT_DIR/diagrams"
 OUTPUT_PATH="$OUTPUT_DIR/uml-reconcile-digestmaps.d2"
