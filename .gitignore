@@ -81,3 +81,5 @@ assets/.blobdata
 scripts/diagrammers/diagrams/*
 coverage*.txt
 coverage*.out
+graphify-out/
+graphify-out/*
