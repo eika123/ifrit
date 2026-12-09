@@ -8,6 +8,29 @@ export IFRIT_CONFIG_PATHS := env("IFRIT_CONFIG_PATHS", "./config:.:/var/tmp")
 default:
     @just --list
 
+[group('scans')]
+scan:
+    govulncheck ./...
+    osv-scanner scan source --licenses -r .
+
+[group('scans')]
+security-scan-root:
+    govulncheck ./...
+    osv-scanner scan source .
+
+# Does a recursive osv security scan that includes licenses
+[group('scans')]
+license-scan:
+    osv-scanner scan source --licenses -r .
+
+[doc('
+WIP -- need to integrate this with git worktrees to easily enable diffs
+Capslock scans for capabilities in dependencies, like system calls, file writes etc.
+')]
+[group('scans')] 
+capslock:
+    capslock -packages=./... -output=v -omit_paths
+
 [group('development')]
 config-init:
     @if [ ! -f config/ifrit_config.yaml ]; then \
@@ -53,8 +76,10 @@ tidy:
 deprecated:
     go list -m -u all | grep -i deprecated
 
-# Run tests with coverage (ignores testutil and protobuf packages)
-# Usage: just cover [exclude_examples=true] [exclude_experiments=true]
+[doc('
+Run tests with coverage (ignores testutil and protobuf packages)
+Usage: just cover [exclude_examples=true] [exclude_experiments=true]
+')]
 [group('development')]
 cover *args='':
     @trap 'rm -f coverage.out' EXIT; \
