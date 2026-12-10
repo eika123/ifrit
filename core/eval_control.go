@@ -61,7 +61,7 @@ func (n *Node) applyVerifiedCert(item *discovery.Certificate, cert *x509.Certifi
 	return nil
 }
 
-func (n *Node) mergeAccusations(accusations []*pb.Accusation) {
+func (n *Node) evalAccusations(accusations []*pb.Accusation) {
 	if accusations == nil {
 		return
 	}
@@ -70,7 +70,7 @@ func (n *Node) mergeAccusations(accusations []*pb.Accusation) {
 		rawAcc := discovery.AccusationFromPb(pbAcc)
 		accuser, err := n.validateAccusation(rawAcc)
 		if err != nil {
-			log.Debug("mergeAccusations: rejected accusation", "err", err)
+			log.Debug("evalAccusations: rejected accusation", "err", err)
 			continue
 		}
 		if err := n.applyVerifiedAccusation(rawAcc, accuser); err != nil {

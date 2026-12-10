@@ -384,7 +384,7 @@ func TestSync_NewPeerNetworkIntegration(t *testing.T) {
 
 	// 2. Ingest fast-path accusations if present and run control store bootstrap reconciliation
 	if accs := reply.GetAccusations(); len(accs) > 0 {
-		nodeB.mergeAccusations(accs)
+		nodeB.evalAccusations(accs)
 	}
 
 	err = nodeB.reconcileBootstrapControl(commA.Addr())

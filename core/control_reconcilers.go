@@ -884,7 +884,7 @@ func (n *Node) announceToPeer(addr string, target ...*discovery.Peer) error {
 		return err
 	}
 	if accs := reply.GetAccusations(); len(accs) > 0 {
-		n.mergeAccusations(accs)
+		n.evalAccusations(accs)
 	}
 	return nil
 }

@@ -146,7 +146,7 @@ func (suite *EvalControlTestSuite) TestEvalNotes() {
 	require.Equal(suite.T(), fpBeforeDup, node.view.NoteStore().Fingerprint(), "Duplicate note must preserve XOR fingerprint")
 }
 
-func (suite *EvalControlTestSuite) TestMergeAccusations() {
+func (suite *EvalControlTestSuite) TestEvalAccusations() {
 	node := suite.n
 	p := node.view.Live()[0]
 	succ, prev := node.view.MyRingNeighbours(1)
@@ -161,7 +161,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 
 	// 1. Valid Accusation
 	validAccPb := testutil.NewAccusation(succNote.Epoch(), succ.Id, prev.Id, 1, priv)
-	node.mergeAccusations([]*proto.Accusation{validAccPb})
+	node.evalAccusations([]*proto.Accusation{validAccPb})
 
 	rawValid := discovery.AccusationFromPb(validAccPb)
 	stored, found, err := node.view.AccusationStore().Contains(rawValid)
@@ -174,7 +174,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 	// 2. Accusation with invalid signature: MUST NOT be ingested into AccusationStore
 	badSigAccPb := testutil.NewAccusation(succNote.Epoch()+1, succ.Id, prev.Id, 1, priv)
 	badSigAccPb.Signature = &proto.Signature{R: []byte("tampered_r"), S: []byte("tampered_s")}
-	node.mergeAccusations([]*proto.Accusation{badSigAccPb})
+	node.evalAccusations([]*proto.Accusation{badSigAccPb})
 
 	rawBadSig := discovery.AccusationFromPb(badSigAccPb)
 	_, found, err = node.view.AccusationStore().Contains(rawBadSig)
@@ -183,7 +183,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 
 	// 3. Accusation targeting unknown peer (from valid accuser): MUST be ingested into AccusationStore as orphaned
 	unknownAccPb := testutil.NewAccusation(1, "unknown-accused", prev.Id, 1, priv)
-	node.mergeAccusations([]*proto.Accusation{unknownAccPb})
+	node.evalAccusations([]*proto.Accusation{unknownAccPb})
 
 	rawUnknown := discovery.AccusationFromPb(unknownAccPb)
 	_, found, err = node.view.AccusationStore().Contains(rawUnknown)
@@ -192,7 +192,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 
 	// 4. Accusation from unknown accuser: MUST NOT be ingested into AccusationStore
 	unknownAccuserPb := testutil.NewAccusation(pNote.Epoch(), p.Id, "unknown-accuser", 1, priv)
-	node.mergeAccusations([]*proto.Accusation{unknownAccuserPb})
+	node.evalAccusations([]*proto.Accusation{unknownAccuserPb})
 
 	rawUnknownAccuser := discovery.AccusationFromPb(unknownAccuserPb)
 	_, found, err = node.view.AccusationStore().Contains(rawUnknownAccuser)
@@ -201,7 +201,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 
 	// 5. Accusation targeting mismatched epoch: MUST be ingested into AccusationStore (valid accuser)
 	mismatchedEpochPb := testutil.NewAccusation(9999, succ.Id, prev.Id, 1, priv)
-	node.mergeAccusations([]*proto.Accusation{mismatchedEpochPb})
+	node.evalAccusations([]*proto.Accusation{mismatchedEpochPb})
 
 	rawMismatched := discovery.AccusationFromPb(mismatchedEpochPb)
 	_, found, err = node.view.AccusationStore().Contains(rawMismatched)
@@ -215,7 +215,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 		RingNum: 1,
 		Epoch:   10,
 	}
-	node.mergeAccusations([]*proto.Accusation{unsignedAccPb})
+	node.evalAccusations([]*proto.Accusation{unsignedAccPb})
 
 	rawUnsigned := discovery.AccusationFromPb(unsignedAccPb)
 	_, found, err = node.view.AccusationStore().Contains(rawUnsigned)
@@ -224,7 +224,7 @@ func (suite *EvalControlTestSuite) TestMergeAccusations() {
 
 	// 7. Idempotence: Duplicate accusation preserves AccusationStore fingerprint
 	fpBeforeDup := node.view.AccusationStore().Fingerprint()
-	node.mergeAccusations([]*proto.Accusation{validAccPb})
+	node.evalAccusations([]*proto.Accusation{validAccPb})
 	require.Equal(suite.T(), fpBeforeDup, node.view.AccusationStore().Fingerprint(), "Duplicate accusation must preserve XOR fingerprint")
 }
 
@@ -617,7 +617,7 @@ func (suite *EvalControlTestSuite) TestAccusation_PromotedWhenPeerNoteArrivesLat
 	// Step 2: Ingest accusation into AccusationStore (node.self is succ's predecessor on ring 1)
 	accEpoch := uint64(2)
 	acc := testutil.NewAccusation(accEpoch, succ.Id, node.self.Id, 1, suite.priv)
-	node.mergeAccusations([]*proto.Accusation{acc})
+	node.evalAccusations([]*proto.Accusation{acc})
 
 	// Verify accusation is in Tier 1 store, but NOT yet active/promoted
 	rawAcc := discovery.AccusationFromPb(acc)
@@ -659,7 +659,7 @@ func (suite *EvalControlTestSuite) TestAccusation_PromotedWhenPeerCertificateArr
 
 	// Step 2: Ingest accusation into AccusationStore (node.self is predecessor on ring 1)
 	acc := testutil.NewAccusation(succNote.Epoch(), succId, node.self.Id, 1, suite.priv)
-	node.mergeAccusations([]*proto.Accusation{acc})
+	node.evalAccusations([]*proto.Accusation{acc})
 
 	// Verify accusation is in Tier 1 store, but NOT active/promoted
 	rawAcc := discovery.AccusationFromPb(acc)
@@ -873,7 +873,7 @@ func (suite *EvalControlTestSuite) TestAccusation_DeferredPromotionSkipsRedundan
 	acc := testutil.NewAccusation(accEpoch, succ.Id, node.self.Id, 1, suite.priv)
 
 	// 1. Ingest accusation before succ's note arrives: verified once on ingress.
-	node.mergeAccusations([]*proto.Accusation{acc})
+	node.evalAccusations([]*proto.Accusation{acc})
 	require.Equal(suite.T(), int64(1), verifies.Load())
 	require.False(suite.T(), node.view.IsAccused(succ))
 
