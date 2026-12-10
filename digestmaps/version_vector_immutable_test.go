@@ -15,7 +15,7 @@ func testStringVersionHasher(vi VersionedItem[string]) DigestSymbol {
 
 func TestVersionVectorImmutable_EpochAndImmutability(t *testing.T) {
 	keyFn := func(s string) string { return s }
-	v0 := NewVersionVectorImmutable[string, string, DigestSymbol](keyFn, testStringVersionHasher)
+	v0 := NewVersionVectorImmutable(keyFn, testStringVersionHasher)
 	assert.Equal(t, uint64(0), v0.Epoch())
 	assert.True(t, v0.Empty())
 
@@ -39,7 +39,7 @@ func TestVersionVectorImmutable_EpochAndImmutability(t *testing.T) {
 	assert.Equal(t, 2, v2.Size())
 
 	// OrderedElements returns canonical sorted order regardless of map order.
-	ordered := OrderedElements[string, string, DigestSymbol](v2, keyFn)
+	ordered := OrderedElements(v2, keyFn)
 	require.Len(t, ordered, 2)
 	assert.Equal(t, "dht", ordered[0].Item)
 	assert.Equal(t, "pubsub", ordered[1].Item)
@@ -52,7 +52,7 @@ func TestVersionVectorImmutable_EpochAndImmutability(t *testing.T) {
 	assert.Equal(t, 2, v2.Size(), "v2 must remain unchanged")
 
 	// Snapshot reconstruction reproduces exact epoch and fingerprint.
-	restored := NewVersionVectorImmutableSnapshot[string, string, DigestSymbol](
+	restored := NewVersionVectorImmutableSnapshot(
 		v2.Epoch(),
 		keyFn,
 		testStringVersionHasher,
@@ -75,7 +75,7 @@ func TestVersionVectorImmutable_AddItemBumpVersion(t *testing.T) {
 	}
 	sameVal := func(a, b entry) bool { return a.val == b.val }
 
-	v0 := NewVersionVectorImmutable[string, entry, DigestSymbol](keyFn, hasher)
+	v0 := NewVersionVectorImmutable(keyFn, hasher)
 
 	// New key uses the requested initial version.
 	v1, changed := v0.AddItemBumpVersion(VersionedItem[entry]{Item: entry{"svc", "addr1"}, Version: 1}, sameVal)
@@ -116,7 +116,7 @@ func TestVersionVectorImmutable_AddItemBumpVersion(t *testing.T) {
 
 func TestVersionVectorMutable_EpochMonotonicity(t *testing.T) {
 	keyFn := func(s string) string { return s }
-	vv := NewVersionVectorMutable[string, string, DigestSymbol](keyFn, testStringVersionHasher)
+	vv := NewVersionVectorMutable(keyFn, testStringVersionHasher)
 	assert.Equal(t, uint64(0), vv.Epoch())
 
 	_, added := vv.AddItem(VersionedItem[string]{Item: "a", Version: 1})

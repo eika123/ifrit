@@ -3,6 +3,7 @@ package digestmaps
 import (
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sync"
 	"testing"
 
@@ -202,8 +203,8 @@ func TestVersionVectorMutable_Commutativity(t *testing.T) {
 	}
 
 	// Insert in reverse order in vv2
-	for i := len(items) - 1; i >= 0; i-- {
-		vv2.AddItem(items[i])
+	for _, item := range slices.Backward(items) {
+		vv2.AddItem(item)
 	}
 
 	assert.Equal(t, vv1.Fingerprint(), vv2.Fingerprint(),

@@ -26,7 +26,7 @@ func TestKeyedDigestSet_NilHasher(t *testing.T) {
 }
 
 func TestKeyedDigestSet_InsertLookupAndSiblings(t *testing.T) {
-	store, err := digestmaps.NewKeyedDigestSet[string, string, digestmaps.DigestSymbol](kvItemHasher)
+	store, err := digestmaps.NewKeyedDigestSet(kvItemHasher)
 	require.NoError(t, err)
 
 	assert.False(t, store.ContainsKey("k1"))
@@ -80,7 +80,7 @@ func TestKeyedDigestSet_InsertLookupAndSiblings(t *testing.T) {
 }
 
 func TestKeyedDigestSet_GrowOnlyCopyAndJSON(t *testing.T) {
-	store, err := digestmaps.NewKeyedDigestSet[string, string, digestmaps.DigestSymbol](kvItemHasher)
+	store, err := digestmaps.NewKeyedDigestSet(kvItemHasher)
 	require.NoError(t, err)
 
 	// Confirm keyedDigestSet is strictly grow-only (does not satisfy MutableReverseIndexStore).
@@ -114,7 +114,7 @@ func TestKeyedDigestSet_GrowOnlyCopyAndJSON(t *testing.T) {
 	// JSON round-trip rebuilds secondary index.
 	raw, err := json.Marshal(cpStore)
 	require.NoError(t, err)
-	restored, err := digestmaps.NewKeyedDigestSet[string, string, digestmaps.DigestSymbol](kvItemHasher)
+	restored, err := digestmaps.NewKeyedDigestSet(kvItemHasher)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, restored))
 	assert.Equal(t, cpStore.Fingerprint(), restored.Fingerprint())
