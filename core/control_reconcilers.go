@@ -249,27 +249,27 @@ func newControlViewStores(cfg Options) (*discovery.ViewStores, error) {
 			return nil, fmt.Errorf("open service accusations persistent store: %w", err)
 		}
 
-		certs, err := wrapControlStore[*discovery.Certificate](certsKV, useNaive)
+		certs, err := wrapControlStore(certsKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err
 		}
-		notes, err := wrapControlStore[*discovery.Note](notesKV, useNaive)
+		notes, err := wrapControlStore(notesKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err
 		}
-		accs, err := wrapControlStore[*discovery.Accusation](accsKV, useNaive)
+		accs, err := wrapControlStore(accsKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err
 		}
-		services, err := wrapControlStore[*discovery.ServiceNote](servicesKV, useNaive)
+		services, err := wrapControlStore(servicesKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err
 		}
-		serviceAccs, err := wrapControlStore[*discovery.ServiceAccusation](serviceAccsKV, useNaive)
+		serviceAccs, err := wrapControlStore(serviceAccsKV, useNaive)
 		if err != nil {
 			closeOnErr()
 			return nil, err

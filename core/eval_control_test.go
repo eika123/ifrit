@@ -46,7 +46,7 @@ func (suite *EvalControlTestSuite) SetupTest() {
 
 	ownCert := testutil.GenCert(priv)
 
-	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
+	n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(ownCert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(suite.T(), err, "Failed to create node.")
 
 	suite.n = n

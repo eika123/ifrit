@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/comm"
+	"github.com/eika123/ifrit/core/internal/testutil"
 	"github.com/eika123/ifrit/digestmaps"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,7 @@ func openPersistentTestNode(
 	c, err := comm.NewComm(cert, caCert, priv, l)
 	require.NoError(t, err)
 
-	n, err := NewNode(c, &pingStub{}, &cmStub{cert: cert, caCert: caCert}, &cryptoStub{priv: priv}, opts)
+	n, err := NewNode(c, &testutil.PingStub{}, testutil.NewCmStub(cert, caCert), testutil.NewCryptoStub(priv), opts)
 	require.NoError(t, err)
 
 	go c.Start()
@@ -181,7 +182,7 @@ func TestControlStorePersistence_InvalidSyncModeFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	defer c.Stop()
 
-	_, err = NewNode(c, &pingStub{}, &cmStub{cert: cert, caCert: caCert}, &cryptoStub{priv: priv}, Options{
+	_, err = NewNode(c, &testutil.PingStub{}, testutil.NewCmStub(cert, caCert), testutil.NewCryptoStub(priv), Options{
 		ControlStoreDir:      t.TempDir(),
 		ControlStoreSyncMode: "bogus_mode",
 	})

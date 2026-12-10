@@ -1,22 +1,16 @@
 package core
 
 import (
-	"crypto/ecdsa"
-	"crypto/x509"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/eika123/ifrit/comm"
 	"github.com/eika123/ifrit/core/internal/testutil"
-	"github.com/eika123/ifrit/crypto"
-	pb "github.com/eika123/ifrit/protobuf"
 	log "github.com/inconshreveable/log15"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
-	"google.golang.org/grpc"
 )
 
 // Define the suite, and absorb the built-in basic suite
@@ -42,7 +36,7 @@ func (suite *NodeTestSuite) SetupTest() {
 		require.NoError(suite.T(), err, "Failed to generate keys")
 
 		ownCert := testutil.GenCert(priv)
-		n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
+		n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(ownCert, nil), testutil.NewCryptoStub(priv))
 		require.NoError(suite.T(), err, "Failed to create node.")
 
 		suite.nodes = append(suite.nodes, n)
@@ -94,77 +88,17 @@ func (suite *NodeTestSuite) TestGossip() {
 }
 
 func (suite *NodeTestSuite) TestStopStopsComm() {
-	cs := &commStub{}
+	cs := &testutil.CommStub{}
 	priv, err := testutil.GenKeys()
 	require.NoError(suite.T(), err)
 	cert := testutil.GenCert(priv)
 
-	n, err := NewNode(cs, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
+	n, err := NewNode(cs, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(suite.T(), err)
 
-	require.False(suite.T(), cs.isStopped(), "Comm should not be stopped yet")
+	require.False(suite.T(), cs.IsStopped(), "Comm should not be stopped yet")
 	n.Stop()
-	require.True(suite.T(), cs.isStopped(), "Node.Stop() must call comm.Stop()")
-}
-
-type commStub struct {
-	mu      sync.Mutex
-	started bool
-	stopped bool
-}
-
-func (cs *commStub) isStarted() bool {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	return cs.started
-}
-
-func (cs *commStub) isStopped() bool {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	return cs.stopped
-}
-
-func (cs *commStub) RegisterService(*grpc.ServiceDesc, any) {
-}
-
-func (cs *commStub) ClientConn(string) (grpc.ClientConnInterface, error) {
-	return nil, nil
-}
-
-func (cs *commStub) CloseConn(addr string) {
-}
-
-func (cs *commStub) Addr() string {
-	return "addr"
-}
-
-func (cs *commStub) Start() {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.started = true
-}
-
-func (cs *commStub) Stop() {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.stopped = true
-}
-
-type pingStub struct {
-}
-
-func (ps *pingStub) Pause(t time.Duration) {
-}
-
-func (ps *pingStub) Start() {
-}
-
-func (ps *pingStub) Stop() {
-}
-
-func (ps *pingStub) Ping(addr string, m *pb.Ping) (*pb.Pong, error) {
-	return &pb.Pong{}, nil
+	require.True(suite.T(), cs.IsStopped(), "Node.Stop() must call comm.Stop()")
 }
 
 func TestNewNode_ParallelDistinctOptions(t *testing.T) {
@@ -187,11 +121,11 @@ func TestNewNode_ParallelDistinctOptions(t *testing.T) {
 		SyncConfig:             SyncConfig{MaxItemBytes: 4096, Timeout: 12 * time.Second},
 	}
 
-	n1, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert1}, &cryptoStub{priv: priv1}, opts1)
+	n1, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(cert1, nil), testutil.NewCryptoStub(priv1), opts1)
 	require.NoError(t, err)
 	defer n1.Stop()
 
-	n2, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert2}, &cryptoStub{priv: priv2}, opts2)
+	n2, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(cert2, nil), testutil.NewCryptoStub(priv2), opts2)
 	require.NoError(t, err)
 	defer n2.Stop()
 
@@ -202,38 +136,4 @@ func TestNewNode_ParallelDistinctOptions(t *testing.T) {
 	assert.Equal(t, 15*time.Second, n2.getGossipTimeout())
 	assert.Equal(t, "riblt", n2.reconciliationStrategy)
 	assert.Equal(t, int64(4096), n2.SyncConfig().MaxItemBytes)
-}
-
-// TODO we need to decide upon stubs or not stubs etc, not just copy stuff, this is really ugly
-type cryptoStub struct {
-	priv *ecdsa.PrivateKey
-}
-
-func (cs *cryptoStub) Sign(data []byte) ([]byte, []byte, error) {
-	return crypto.Sign(cs.priv, data)
-}
-
-type cmStub struct {
-	cert   *x509.Certificate
-	caCert *x509.Certificate
-}
-
-func (cm *cmStub) Certificate() *x509.Certificate {
-	return cm.cert
-}
-
-func (cm *cmStub) CaCertificate() *x509.Certificate {
-	return cm.caCert
-}
-
-func (cm *cmStub) ContactList() []*x509.Certificate {
-	return nil
-}
-
-func (cm *cmStub) NumRings() uint32 {
-	return 32
-}
-
-func (cm *cmStub) Trusted() bool {
-	return false
 }

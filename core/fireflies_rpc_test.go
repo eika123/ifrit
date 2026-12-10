@@ -23,7 +23,7 @@ func newRPCTestNode(t *testing.T, numPeers int) (*Node, *ecdsa.PrivateKey, map[s
 	require.NoError(t, err, "Failed to generate keys")
 
 	ownCert := testutil.GenCert(priv)
-	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
+	n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(ownCert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(t, err, "Failed to create node.")
 
 	privMap := make(map[string]*ecdsa.PrivateKey, numPeers)

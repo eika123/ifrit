@@ -29,12 +29,12 @@ func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
 	require.NoError(t, err)
 
 	cert := testutil.GenCert(priv)
-	cs := &cryptoStub{priv: priv}
+	cs := testutil.NewCryptoStub(priv)
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	require.NoError(t, err)
 
-	n, err := NewNode(&commStub{}, nil, &cmStub{cert: cert}, cs, Options{UDPConn: conn})
+	n, err := NewNode(&testutil.CommStub{}, nil, testutil.NewCmStub(cert, nil), cs, Options{UDPConn: conn})
 	require.NoError(t, err)
 	go n.fd.ps.Start()
 	defer n.fd.ps.Stop()
@@ -66,12 +66,12 @@ func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
 	require.NoError(t, err)
 
 	cert := testutil.GenCert(priv)
-	cs := &cryptoStub{priv: priv}
+	cs := testutil.NewCryptoStub(priv)
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	require.NoError(t, err)
 
-	n, err := NewNode(&commStub{}, nil, &cmStub{cert: cert}, cs, Options{UDPConn: conn})
+	n, err := NewNode(&testutil.CommStub{}, nil, testutil.NewCmStub(cert, nil), cs, Options{UDPConn: conn})
 	require.NoError(t, err)
 	go n.fd.ps.Start()
 	defer n.fd.ps.Stop()
@@ -104,9 +104,9 @@ func TestNode_AdversarySuppressesRebuttal(t *testing.T) {
 	cert := testutil.GenCert(priv)
 
 	comm := &recordingComm{}
-	cs := &cryptoStub{priv: priv}
+	cs := testutil.NewCryptoStub(priv)
 
-	n, err := NewNode(comm, &pingStub{}, &cmStub{cert: cert}, cs)
+	n, err := NewNode(comm, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), cs)
 	require.NoError(t, err)
 	setTestAnnounceFn(n, comm.Announce)
 
@@ -149,14 +149,14 @@ func TestNode_AdversarySuppressesAccusation(t *testing.T) {
 	require.NoError(t, err)
 	cert := testutil.GenCert(priv)
 
-	cs := &cryptoStub{priv: priv}
-	ps := &mockPingService{
-		customPong: func(p *pb.Ping) (*pb.Pong, error) {
+	cs := testutil.NewCryptoStub(priv)
+	ps := &testutil.PingStub{
+		CustomPong: func(p *pb.Ping) (*pb.Pong, error) {
 			return nil, errors.New("timeout")
 		},
 	}
 
-	n, err := NewNode(&commStub{}, ps, &cmStub{cert: cert}, cs)
+	n, err := NewNode(&testutil.CommStub{}, ps, testutil.NewCmStub(cert, nil), cs)
 	require.NoError(t, err)
 
 	// Add a successor peer with an active note
@@ -170,7 +170,7 @@ func TestNode_AdversarySuppressesAccusation(t *testing.T) {
 	n.view.AddLive(p)
 
 	// Register peer's active note
-	note := testutil.NewNote(p.Id, 1, 0xFFFFFFFF, peerCs.priv)
+	note := testutil.NewNote(p.Id, 1, 0xFFFFFFFF, peerCs.Priv())
 	require.NoError(t, n.evalNote(note))
 
 	// Verify predecessor/successor ring relationship
@@ -243,9 +243,9 @@ func TestNode_AdversaryMutatesOutboundGossip(t *testing.T) {
 	cert := testutil.GenCert(priv)
 
 	comm := &recordingComm{}
-	cs := &cryptoStub{priv: priv}
+	cs := testutil.NewCryptoStub(priv)
 
-	n, err := NewNode(comm, &pingStub{}, &cmStub{cert: cert}, cs)
+	n, err := NewNode(comm, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), cs)
 	require.NoError(t, err)
 	setTestAnnounceFn(n, comm.Announce)
 	defer n.Stop()
@@ -311,7 +311,7 @@ func TestNode_CanonicalFingerprintDataQuiescence(t *testing.T) {
 }
 
 type recordingComm struct {
-	commStub
+	testutil.CommStub
 	mu            sync.Mutex
 	gossipedAddrs []string
 	sentStates    []*pb.AnnounceRequest
@@ -338,7 +338,7 @@ func TestNode_GossipStateDivergenceCheck(t *testing.T) {
 	require.NoError(t, err)
 	cert := testutil.GenCert(priv)
 
-	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
+	n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(t, err)
 	defer n.Stop()
 
@@ -402,7 +402,7 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 	require.NoError(t, err)
 	cert := testutil.GenCert(priv)
 
-	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
+	n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(t, err)
 	defer n.Stop()
 
@@ -466,7 +466,7 @@ func TestNode_GossipPeerReconcileSessionFlow(t *testing.T) {
 	require.NoError(t, err)
 	cert := testutil.GenCert(priv)
 
-	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
+	n, err := NewNode(&testutil.CommStub{}, &testutil.PingStub{}, testutil.NewCmStub(cert, nil), testutil.NewCryptoStub(priv))
 	require.NoError(t, err)
 	defer n.Stop()
 
@@ -512,28 +512,13 @@ func TestNode_GossipPeerReconcileSessionFlow(t *testing.T) {
 // Failure detector unit tests
 // -----------------------------------------------------------------------------
 
-type mockPingService struct {
-	customPong func(p *pb.Ping) (*pb.Pong, error)
-}
-
-func (s *mockPingService) Pause(time.Duration) {}
-func (s *mockPingService) Start()              {}
-func (s *mockPingService) Stop()               {}
-
-func (s *mockPingService) Ping(addr string, p *pb.Ping) (*pb.Pong, error) {
-	if s.customPong != nil {
-		return s.customPong(p)
-	}
-	return nil, errors.New("connection timeout")
-}
-
-func createTestPeer() (*discovery.Peer, *cryptoStub, error) {
+func createTestPeer() (*discovery.Peer, *testutil.CryptoStub, error) {
 	priv, err := testutil.GenKeys()
 	if err != nil {
 		return nil, nil, err
 	}
 	cert := testutil.GenCert(priv)
-	cs := &cryptoStub{priv: priv}
+	cs := testutil.NewCryptoStub(priv)
 	vs, err := newControlViewStores(Options{ReconciliationStrategy: "naive"})
 	if err != nil {
 		return nil, nil, err
@@ -545,11 +530,11 @@ func createTestPeer() (*discovery.Peer, *cryptoStub, error) {
 	return v.Self(), cs, nil
 }
 
-func setupFDTest(t *testing.T) (*failureDetector, *mockPingService, *cryptoStub, *discovery.Peer) {
+func setupFDTest(t *testing.T) (*failureDetector, *testutil.PingStub, *testutil.CryptoStub, *discovery.Peer) {
 	destPeer, cs, err := createTestPeer()
 	require.NoError(t, err)
 
-	ps := &mockPingService{}
+	ps := &testutil.PingStub{Err: errors.New("connection timeout")}
 	fd := newFd(ps, 3)
 	return fd, ps, cs, destPeer
 }
@@ -561,7 +546,7 @@ func TestFailureDetector_ProbeSuccess(t *testing.T) {
 	expectedFPAcc := []byte{0x9A, 0xBC, 0xDE, 0xF0}
 	expectedFPView := []byte{0x11, 0x22, 0x33, 0x44}
 	expectedFPServices := []byte{0x55, 0x66, 0x77, 0x88}
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		r, s, err := cs.Sign(PongContent(p.GetNonce(), expectedFPData, expectedFPAcc, expectedFPView, expectedFPServices))
 		if err != nil {
 			return nil, err
@@ -595,7 +580,7 @@ func TestFailureDetector_ProbeTransportFailuresAndThreshold(t *testing.T) {
 	fd, ps, _, destPeer := setupFDTest(t)
 
 	networkErr := errors.New("network unreachable")
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		return nil, networkErr
 	}
 
@@ -619,7 +604,7 @@ func TestFailureDetector_ProbeRecoveryResetsCount(t *testing.T) {
 	fd, ps, cs, destPeer := setupFDTest(t)
 
 	// Simulate one failed probe
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		return nil, errors.New("temporary packet drop")
 	}
 	err := fd.probe(destPeer)
@@ -627,7 +612,7 @@ func TestFailureDetector_ProbeRecoveryResetsCount(t *testing.T) {
 	assert.Equal(t, uint32(1), destPeer.NumPing())
 
 	// Followed by a successful probe
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		r, s, err := cs.Sign(PongContent(p.GetNonce(), nil, nil, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
@@ -646,7 +631,7 @@ func TestFailureDetector_ProbeRecoveryResetsCount(t *testing.T) {
 func TestFailureDetector_ProbeInvalidSignature(t *testing.T) {
 	fd, ps, _, destPeer := setupFDTest(t)
 
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		return &pb.Pong{
 			Nonce: p.GetNonce(),
 			Signature: &pb.Signature{
@@ -669,7 +654,7 @@ func TestFailureDetector_ProbeTamperedFingerprint(t *testing.T) {
 	tamperedAccFP := []byte("sha256-hash-tampered-acc-32byte")
 
 	// Legitimate responder signed original fingerprints with the nonce
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		r, s, err := cs.Sign(PongContent(p.GetNonce(), originalDataFP, originalAccFP, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
@@ -693,7 +678,7 @@ func TestFailureDetector_ProbeMismatchedNonce(t *testing.T) {
 	fd, ps, cs, destPeer := setupFDTest(t)
 
 	wrongNonce := []byte("different-nonce-bytes-1234567890")
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		r, s, err := cs.Sign(PongContent(wrongNonce, nil, nil, nil, nil))
 		require.NoError(t, err)
 		return &pb.Pong{
@@ -713,7 +698,7 @@ func TestFailureDetector_ProbeMismatchedNonce(t *testing.T) {
 func TestFailureDetector_ProbeNilSignature(t *testing.T) {
 	fd, ps, _, destPeer := setupFDTest(t)
 
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		return &pb.Pong{
 			Nonce:     p.GetNonce(),
 			Signature: nil,
@@ -728,7 +713,7 @@ func TestFailureDetector_ProbeNilSignature(t *testing.T) {
 func TestFailureDetector_ProbeInvalidSignatureThreshold(t *testing.T) {
 	fd, ps, _, destPeer := setupFDTest(t)
 
-	ps.customPong = func(p *pb.Ping) (*pb.Pong, error) {
+	ps.CustomPong = func(p *pb.Ping) (*pb.Pong, error) {
 		return &pb.Pong{
 			Nonce:     p.GetNonce(),
 			Signature: nil,

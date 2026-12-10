@@ -107,7 +107,7 @@ func createTestNodeWithComm(t *testing.T, caCert *x509.Certificate, caPriv *ecds
 	c, err := comm.NewComm(cert, caCert, priv, l, commOpts...)
 	require.NoError(t, err)
 
-	n, err := NewNode(c, &pingStub{}, &cmStub{cert: cert, caCert: caCert}, &cryptoStub{priv: priv}, opts...)
+	n, err := NewNode(c, &testutil.PingStub{}, testutil.NewCmStub(cert, caCert), testutil.NewCryptoStub(priv), opts...)
 	require.NoError(t, err)
 
 	go c.Start()

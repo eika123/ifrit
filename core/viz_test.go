@@ -6,16 +6,9 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/eika123/ifrit/protobuf"
+	"github.com/eika123/ifrit/core/internal/testutil"
 	"github.com/stretchr/testify/assert"
 )
-
-type dummyPingService struct{}
-
-func (d *dummyPingService) Pause(time.Duration)                     {}
-func (d *dummyPingService) Ping(string, *pb.Ping) (*pb.Pong, error) { return nil, nil }
-func (d *dummyPingService) Start()                                  {}
-func (d *dummyPingService) Stop()                                   {}
 
 func TestVizShutdownHandler(t *testing.T) {
 	// Uninitialized node -> returns 500
@@ -67,7 +60,7 @@ func TestVizByzantineHandler(t *testing.T) {
 
 	// MethodNotAllowed -> returns 405
 	node := &Node{
-		fd: &failureDetector{ps: &dummyPingService{}},
+		fd: &failureDetector{ps: &testutil.PingStub{}},
 	}
 	v := &viz{
 		n:        node,

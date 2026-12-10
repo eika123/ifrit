@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/eika123/ifrit/comm"
+	"github.com/eika123/ifrit/core/internal/testutil"
 	"github.com/eika123/ifrit/digestmaps"
 	pb "github.com/eika123/ifrit/protobuf"
 	"github.com/eika123/ifrit/reconcile"
@@ -190,7 +191,7 @@ func TestServiceMultiplexer_CustomGRPCServiceAndPreStartGuard(t *testing.T) {
 	require.NoError(t, err)
 	defer commC.Stop()
 
-	nodeC, err := NewNode(commC, &pingStub{}, &cmStub{cert: certC, caCert: caCert}, &cryptoStub{priv: privC})
+	nodeC, err := NewNode(commC, &testutil.PingStub{}, testutil.NewCmStub(certC, caCert), testutil.NewCryptoStub(privC))
 	require.NoError(t, err)
 	defer nodeC.Stop()
 
