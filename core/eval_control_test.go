@@ -6,19 +6,63 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"math"
+	"os"
 	"sync"
 	"sync/atomic"
+	"testing"
 
 	"github.com/eika123/ifrit/core/discovery"
 	"github.com/eika123/ifrit/core/internal/testutil"
 	"github.com/eika123/ifrit/crypto"
 	proto "github.com/eika123/ifrit/protobuf"
+	log "github.com/inconshreveable/log15"
 	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/credentials"
 	grpcPeer "google.golang.org/grpc/peer"
 )
 
-func (suite *HandlerTestSuite) TestEvalNotes() {
+type EvalControlTestSuite struct {
+	suite.Suite
+	n *Node
+
+	priv    *ecdsa.PrivateKey
+	privMap map[string]*ecdsa.PrivateKey
+}
+
+func TestEvalControlTestSuite(t *testing.T) {
+	r := log.Root()
+
+	r.SetHandler(log.CallerFileHandler(log.StreamHandler(os.Stdout, log.TerminalFormat())))
+
+	suite.Run(t, new(EvalControlTestSuite))
+}
+
+func (suite *EvalControlTestSuite) SetupTest() {
+	priv, err := genKeys()
+	require.NoError(suite.T(), err, "Failed to generate keys")
+
+	numTestPeers := 100
+
+	ownCert := genCert(priv, 10)
+
+	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
+	require.NoError(suite.T(), err, "Failed to create node.")
+
+	suite.n = n
+
+	suite.privMap = make(map[string]*ecdsa.PrivateKey)
+
+	for i := 0; i < numTestPeers; i++ {
+		p, peerPriv, err := addPeer(suite.n)
+		require.NoError(suite.T(), err, "Could not add peer.")
+		suite.privMap[p.Id] = peerPriv
+	}
+
+	suite.priv = priv
+}
+
+func (suite *EvalControlTestSuite) TestEvalNotes() {
 	node := suite.n
 	p := node.view.Live()[0]
 	priv := suite.privMap[p.Id]
@@ -102,7 +146,7 @@ func (suite *HandlerTestSuite) TestEvalNotes() {
 	require.Equal(suite.T(), fpBeforeDup, node.view.NoteStore().Fingerprint(), "Duplicate note must preserve XOR fingerprint")
 }
 
-func (suite *HandlerTestSuite) TestMergeAccusations() {
+func (suite *EvalControlTestSuite) TestMergeAccusations() {
 	node := suite.n
 	p := node.view.Live()[0]
 	succ, prev := node.view.MyRingNeighbours(1)
@@ -184,11 +228,11 @@ func (suite *HandlerTestSuite) TestMergeAccusations() {
 	require.Equal(suite.T(), fpBeforeDup, node.view.AccusationStore().Fingerprint(), "Duplicate accusation must preserve XOR fingerprint")
 }
 
-func (suite *HandlerTestSuite) TestMergeCertificates() {
+func (suite *EvalControlTestSuite) TestMergeCertificates() {
 
 }
 
-func (suite *HandlerTestSuite) TestEvalAccusation() {
+func (suite *EvalControlTestSuite) TestEvalAccusation() {
 	var ringNum uint32 = 1
 	var randomPeer *discovery.Peer
 
@@ -365,7 +409,7 @@ func (suite *HandlerTestSuite) TestEvalAccusation() {
 
 }
 
-func (suite *HandlerTestSuite) TestEvalNote() {
+func (suite *EvalControlTestSuite) TestEvalNote() {
 	node := suite.n
 
 	mask := uint32(math.MaxUint32)
@@ -520,7 +564,7 @@ func (suite *HandlerTestSuite) TestEvalNote() {
 	}
 }
 
-func (suite *HandlerTestSuite) TestEvalNote_RequiresCertificate() {
+func (suite *EvalControlTestSuite) TestEvalNote_RequiresCertificate() {
 	node := suite.n
 
 	// Generate key and certificate for an unknown peer
@@ -560,7 +604,7 @@ func (suite *HandlerTestSuite) TestEvalNote_RequiresCertificate() {
 	require.True(suite.T(), node.view.IsAlive(peer), "Peer must now be marked alive")
 }
 
-func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerNoteArrivesLater() {
+func (suite *EvalControlTestSuite) TestAccusation_PromotedWhenPeerNoteArrivesLater() {
 	node := suite.n
 	succ, _ := node.view.MyRingNeighbours(1)
 	require.NotNil(suite.T(), succ)
@@ -593,7 +637,7 @@ func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerNoteArrivesLater()
 	require.True(suite.T(), node.view.HasTimer(succ), "Suspicion timer must be active for accused peer")
 }
 
-func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerCertificateArrivesLater() {
+func (suite *EvalControlTestSuite) TestAccusation_PromotedWhenPeerCertificateArrivesLater() {
 	node := suite.n
 	succ, _ := node.view.MyRingNeighbours(1)
 	require.NotNil(suite.T(), succ)
@@ -638,7 +682,7 @@ func (suite *HandlerTestSuite) TestAccusation_PromotedWhenPeerCertificateArrives
 	require.True(suite.T(), node.view.HasTimer(succ), "Suspicion timer must be active for accused peer")
 }
 
-func (suite *HandlerTestSuite) TestEvalCertificate() {
+func (suite *EvalControlTestSuite) TestEvalCertificate() {
 	node := suite.n
 
 	rings := node.view.NumRings()
@@ -716,7 +760,7 @@ func (suite *HandlerTestSuite) TestEvalCertificate() {
 	}
 }
 
-func (suite *HandlerTestSuite) TestValidateCtx() {
+func (suite *EvalControlTestSuite) TestValidateCtx() {
 	node := suite.n
 
 	live := node.view.Live()
@@ -796,7 +840,7 @@ func setTestAnnounceFn(n *Node, fn func(context.Context, string, *proto.Announce
 	n.testutils.announceFn = fn
 }
 
-func (suite *HandlerTestSuite) TestVerifySignedMessage_ConcurrentRaceFree() {
+func (suite *EvalControlTestSuite) TestVerifySignedMessage_ConcurrentRaceFree() {
 	node := suite.n
 	p := node.view.Live()[0]
 	priv := suite.privMap[p.Id]
@@ -818,7 +862,7 @@ func (suite *HandlerTestSuite) TestVerifySignedMessage_ConcurrentRaceFree() {
 	wg.Wait()
 }
 
-func (suite *HandlerTestSuite) TestAccusation_DeferredPromotionSkipsRedundantVerify() {
+func (suite *EvalControlTestSuite) TestAccusation_DeferredPromotionSkipsRedundantVerify() {
 	node := suite.n
 	succ, _ := node.view.MyRingNeighbours(1)
 	require.NotNil(suite.T(), succ)
@@ -840,4 +884,53 @@ func (suite *HandlerTestSuite) TestAccusation_DeferredPromotionSkipsRedundantVer
 	require.NoError(suite.T(), node.evalNote(succNote))
 	require.Equal(suite.T(), int64(2), verifies.Load())
 	require.True(suite.T(), node.view.IsAccused(succ))
+}
+
+func (suite *EvalControlTestSuite) TestSelfAccusationRebuttalTelemetryFlow() {
+	node := suite.n
+	var ringNum uint32 = 1
+
+	_, prev := node.view.MyRingNeighbours(ringNum)
+	require.NotNil(suite.T(), prev, "predecessor must exist on ring")
+
+	var originalAnnounceFn func(context.Context, string, *proto.AnnounceRequest) (*proto.AnnounceResponse, error)
+	if node.testutils != nil {
+		originalAnnounceFn = node.testutils.announceFn
+	}
+	defer func() {
+		if node.testutils != nil {
+			node.testutils.announceFn = originalAnnounceFn
+		}
+	}()
+
+	var sentAnnounces []*proto.AnnounceRequest
+	setTestAnnounceFn(node, func(_ context.Context, _ string, m *proto.AnnounceRequest) (*proto.AnnounceResponse, error) {
+		sentAnnounces = append(sentAnnounces, m)
+		return &proto.AnnounceResponse{}, nil
+	})
+
+	currentNote := node.view.SelfNote()
+	require.NotNil(suite.T(), currentNote)
+	currentEpoch := currentNote.Epoch()
+
+	// Create valid accusation against self from legitimate predecessor
+	acc := testutil.NewAccusation(currentEpoch, node.self.Id, prev.Id, ringNum, suite.privMap[prev.Id])
+
+	// Process accusation against self
+	rawAcc := discovery.AccusationFromPb(acc)
+	accuser, err := node.validateAccusation(rawAcc)
+	require.NoError(suite.T(), err)
+	require.NoError(suite.T(), node.applyVerifiedAccusation(rawAcc, accuser))
+
+	// Verify that rebuttal was dispatched
+	require.NotEmpty(suite.T(), sentAnnounces, "Rebuttal should have sent at least one Announce message")
+	rebuttalMsg := sentAnnounces[0]
+
+	// Verify message matches the telemetry rebuttal rule:
+	isRebuttal := rebuttalMsg.GetIsRebuttal() && rebuttalMsg.GetOwnNote() != nil
+	require.True(suite.T(), isRebuttal, "Outbound message must be classified as a Rebuttal by telemetry interceptor")
+
+	// Verify epoch was advanced in the rebuttal message
+	require.Greater(suite.T(), rebuttalMsg.GetOwnNote().GetEpoch(), currentEpoch)
+	require.Equal(suite.T(), node.view.SelfNote().Epoch(), rebuttalMsg.GetOwnNote().GetEpoch())
 }
