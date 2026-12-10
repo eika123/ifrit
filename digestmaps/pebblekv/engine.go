@@ -76,6 +76,7 @@ type Engine struct {
 	closed bool
 }
 
+// Engine implements PersistenceEngine
 var _ digestmaps.PersistenceEngine = (*Engine)(nil)
 
 // Open opens or creates a Pebble v2 database at cfg.Dir.
