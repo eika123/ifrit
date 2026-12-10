@@ -244,7 +244,7 @@ func (n *Node) evalValidCertificate(cert *x509.Certificate) error {
 	return nil
 }
 
-// Used by Spread to check who's calling
+// Used by handleAnnounce to validate and admit the caller.
 func (n *Node) admitCaller(cert *x509.Certificate, remoteId string, ownNote *pb.Note) (*discovery.Peer, bool, bool, error) {
 	var wasObserved, wasAccused bool
 

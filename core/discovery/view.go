@@ -1035,7 +1035,7 @@ func (v *View) IsRebuttal(peer *Peer, note *Note) bool {
 // ShouldBeNeighbour reports whether a peer with the given ID should be a direct neighbour of the local node on any ring.
 //
 // Prerequisites / Expected Services:
-//   - Used by incoming gossip RPC handlers (e.g. Spread) to verify whether incoming gossip from a sender should be accepted and merged.
+//   - Used by incoming Fireflies RPC handlers (e.g. Announce) to verify whether a caller is a direct neighbour.
 func (v *View) ShouldBeNeighbour(id string) bool {
 	v.viewMutex.RLock()
 	defer v.viewMutex.RUnlock()

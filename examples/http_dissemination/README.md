@@ -7,7 +7,7 @@ This directory contains a lightweight, language-agnostic HTTP application layer 
 - **Application (`app.go`, `main.go`)**:
   - Each node runs an Ifrit peer configured with a convergent `ReverseIndexStore[string]` (`DigestSet[string]`).
   - An embedded HTTP server exposes REST endpoints to inject items and retrieve the current store contents.
-  - When items are added via HTTP on one node, Ifrit's Fireflies gossip (`Spread`) detects set divergence with ring neighbours, and unified streaming (`Sync`) automatically disseminates the missing items across the network.
+  - When items are added via HTTP on one node, Ifrit's UDP ping-pong fingerprint exchange detects set divergence with ring neighbours, and streaming set reconciliation automatically disseminates the missing items across the network.
 - **Test Driver (`test_dissemination.py`)**:
   - Uses only the Python 3 standard library (`urllib.request`, `json`, `uuid`, `time`, `argparse`) with zero external pip dependencies.
   - Injects distinct UUID strings across multiple nodes via `POST /items`.

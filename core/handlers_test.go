@@ -69,7 +69,7 @@ func (suite *HandlerTestSuite) SetupTest() {
 	suite.priv = priv
 }
 
-func (suite *HandlerTestSuite) TestSpread() {
+func (suite *HandlerTestSuite) TestAnnounce() {
 	var ringNum uint32 = 1
 
 	node := suite.n
@@ -123,8 +123,6 @@ func (suite *HandlerTestSuite) TestSpread() {
 		live      bool
 
 		accs []string
-
-		findNeighbours bool
 	}{
 		{
 			ctx:    noCertPeerContext(succ),
@@ -202,7 +200,6 @@ func (suite *HandlerTestSuite) TestSpread() {
 			args: &proto.AnnounceRequest{
 				OwnNote: nonExistingNote.ToPbMsg(),
 			},
-			findNeighbours: true,
 		},
 	}
 
@@ -236,12 +233,8 @@ func (suite *HandlerTestSuite) TestSpread() {
 			accs = append(accs, string(a.GetAccused()))
 		}
 
-		if !t.findNeighbours {
-			require.ElementsMatchf(suite.T(), t.accs, accs,
-				"Invalid accusation output for test %d.", i)
-		} else {
-			require.NotNilf(suite.T(), reply, "SpreadResponse must be non-nil in test %d.", i)
-		}
+		require.ElementsMatchf(suite.T(), t.accs, accs,
+			"Invalid accusation output for test %d.", i)
 	}
 }
 
@@ -249,7 +242,7 @@ func (suite *HandlerTestSuite) TestMessenger() {
 
 }
 
-func (suite *HandlerTestSuite) TestSpread_InvalidNoteSignatureRejectedFromStore() {
+func (suite *HandlerTestSuite) TestAnnounce_InvalidNoteSignatureRejectedFromStore() {
 	node := suite.n
 
 	testPeers := nonNeighbouringPeers(node, 2)
@@ -269,7 +262,7 @@ func (suite *HandlerTestSuite) TestSpread_InvalidNoteSignatureRejectedFromStore(
 	rawNote := discovery.NoteFromPb(badSigPb)
 	stored, found, err := node.view.NoteStore().Contains(rawNote)
 	require.NoError(suite.T(), err)
-	require.False(suite.T(), found, "Spread must reject notes with invalid signatures from entering NoteStore")
+	require.False(suite.T(), found, "Announce must reject notes with invalid signatures from entering NoteStore")
 	require.Nil(suite.T(), stored)
 }
 
@@ -536,9 +529,9 @@ func (suite *HandlerTestSuite) TestSelfAccusationRebuttalTelemetryFlow() {
 		}
 	}()
 
-	var gossipedStates []*proto.AnnounceRequest
+	var sentAnnounces []*proto.AnnounceRequest
 	setTestAnnounceFn(node, func(_ context.Context, _ string, m *proto.AnnounceRequest) (*proto.AnnounceResponse, error) {
-		gossipedStates = append(gossipedStates, m)
+		sentAnnounces = append(sentAnnounces, m)
 		return &proto.AnnounceResponse{}, nil
 	})
 
@@ -556,8 +549,8 @@ func (suite *HandlerTestSuite) TestSelfAccusationRebuttalTelemetryFlow() {
 	require.NoError(suite.T(), node.applyVerifiedAccusation(rawAcc, accuser))
 
 	// Verify that rebuttal was dispatched
-	require.NotEmpty(suite.T(), gossipedStates, "Rebuttal should have sent at least one Announce message")
-	rebuttalMsg := gossipedStates[0]
+	require.NotEmpty(suite.T(), sentAnnounces, "Rebuttal should have sent at least one Announce message")
+	rebuttalMsg := sentAnnounces[0]
 
 	// Verify message matches the telemetry rebuttal rule:
 	isRebuttal := rebuttalMsg.GetIsRebuttal() && rebuttalMsg.GetOwnNote() != nil

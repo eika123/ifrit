@@ -936,7 +936,7 @@ func (n *Node) gossipWithStoreReconcilers() {
 			err := n.reconcilePeerStores(ctx, p)
 			if err != nil && isReconcilerAuthErr(err) {
 				if admitErr := n.announceToPeer(p.Addr, p); admitErr != nil {
-					log.Debug("Thin Spread re-admission failed", "addr", p.Addr, "err", admitErr)
+					log.Debug("Announce re-admission failed", "addr", p.Addr, "err", admitErr)
 					return
 				}
 				err = n.reconcilePeerStores(ctx, p)

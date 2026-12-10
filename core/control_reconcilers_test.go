@@ -506,7 +506,7 @@ func TestControlReconcilers_AccusationGuards(t *testing.T) {
 	assert.False(t, nodeB3.view.AccusationStore().ContainsDigest(nodeA3.view.AccusationStore().Digest(badRingAcc)))
 }
 
-func TestControlReconcilers_ThinSpreadAndBootstrapJoin(t *testing.T) {
+func TestControlReconcilers_AnnounceAndBootstrapJoin(t *testing.T) {
 	caCert, caPriv := genTestCA(t)
 
 	// Entry node A and bootstrap joiner B (B is NOT in A's view yet).
@@ -539,12 +539,12 @@ func TestControlReconcilers_ThinSpreadAndBootstrapJoin(t *testing.T) {
 	require.NoError(t, err)
 	RegisterReconcilableDataStore(nodeB, dataStoreB, nil)
 
-	require.Nil(t, nodeA.view.Peer(string(certB.SubjectKeyId)), "B must not be in A's view before thin Spread")
+	require.Nil(t, nodeA.view.Peer(string(certB.SubjectKeyId)), "B must not be in A's view before Announce")
 
-	// 1. Thin Spread admits B into A's view and returns no legacy cert/note slices.
+	// 1. Announce admits B into A's view without returning cert/note slices.
 	err = nodeB.announceToPeer(commA.Addr())
 	require.NoError(t, err)
-	require.NotNil(t, nodeA.view.Peer(string(certB.SubjectKeyId)), "thin Spread must admit B into A's view")
+	require.NotNil(t, nodeA.view.Peer(string(certB.SubjectKeyId)), "Announce must admit B into A's view")
 
 	// 2. Bootstrap control reconciliation syncs certs + notes (discovering A and C) without syncing data.
 	require.NoError(t, nodeB.reconcileBootstrapControl(commA.Addr()))
@@ -590,7 +590,7 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	nodeA.gossip()
 	assert.Equal(t, 0, dataStoreB.Size())
 
-	// 2. Make dataStoreA divergent AND evict A from B's view to exercise PermissionDenied -> thin Spread re-admission.
+	// 2. Make dataStoreA divergent AND evict A from B's view to exercise PermissionDenied -> Announce re-admission.
 	_, _, err = dataStoreA.Insert("item-from-a")
 	require.NoError(t, err)
 	require.NoError(t, nodeB.view.RemoveTestFull(string(certA.SubjectKeyId)))
@@ -602,7 +602,7 @@ func TestControlReconcilers_GossipSwitchoverAndReadmission(t *testing.T) {
 	// Re-admission + retry should converge dataStoreB and clear divergence on A.
 	_, ok, err := dataStoreB.Contains("item-from-a")
 	require.NoError(t, err)
-	assert.True(t, ok, "Node.gossip() must re-admit via thin Spread and converge data store")
+	assert.True(t, ok, "Node.gossip() must re-admit via Announce and converge data store")
 	assert.False(t, nodeA.isDivergent(peerBOnA), "Node.gossip() must update peer fingerprints and clear divergence")
 }
 
@@ -771,7 +771,7 @@ func TestControlReconcilers_NaiveStrategyEndToEnd(t *testing.T) {
 	require.Equal(t, "naive", n1.reconciliationStrategy)
 	require.Equal(t, "naive", n2.reconciliationStrategy)
 
-	// 1. Seed a third peer C on n1 and verify thin Spread + bootstrap control reconciliation under naive.
+	// 1. Seed a third peer C on n1 and verify Announce + bootstrap control reconciliation under naive.
 	privC, err := genTLSKeys()
 	require.NoError(t, err)
 	certC := genNodeCertSignedByCA(t, privC, caCert, caPriv)

@@ -520,7 +520,7 @@ func (suite *HandlerTestSuite) TestEvalNote() {
 	}
 }
 
-func (suite *HandlerTestSuite) TestSpread_NotesRequireCertificate() {
+func (suite *HandlerTestSuite) TestEvalNote_RequiresCertificate() {
 	node := suite.n
 
 	// Generate key and certificate for an unknown peer

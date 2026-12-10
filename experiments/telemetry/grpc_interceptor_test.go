@@ -197,7 +197,7 @@ func TestGossipClientInterceptorRebuttalVsGossip(t *testing.T) {
 	assert.Equal(t, uint64(10), rec.rebuttalEvents[0].Epoch)
 	assert.Equal(t, uint32(3), rec.rebuttalEvents[0].Mask)
 
-	// 2. Thin Spread admission message (OwnNote != nil, IsRebuttal: false; must NOT be classified as rebuttal)
+	// 2. Announce admission message (OwnNote != nil, IsRebuttal: false; must NOT be classified as rebuttal)
 	gossipReq := &pb.AnnounceRequest{
 		IsRebuttal: false,
 		OwnNote: &pb.Note{

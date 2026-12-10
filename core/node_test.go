@@ -50,7 +50,7 @@ func (suite *NodeTestSuite) SetupTest() {
 }
 
 func (suite *NodeTestSuite) TestGossip() {
-	// Six real Comm-backed nodes admit each other via thin Spread and converge control views
+	// Six real Comm-backed nodes admit each other via Announce and converge control views
 	// via StoreReconciler bootstrap control reconciliation, then assert identical views.
 	caCert, caPriv := genTestCA(suite.T())
 	const numNodes = 6

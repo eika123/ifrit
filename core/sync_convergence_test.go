@@ -338,8 +338,8 @@ func TestSync_TelemetryAccountingDuringConvergence(t *testing.T) {
 }
 
 // TestSync_NewPeerNetworkIntegration verifies that an unobserved new peer integrates
-// into an existing network via Spread digest negotiation followed by streaming Sync,
-// without piggybacking certificates or notes on SpreadResponse.
+// into an existing network via Announce admission followed by bootstrap control store
+// reconciliation (reconcileBootstrapControl).
 func TestSync_NewPeerNetworkIntegration(t *testing.T) {
 	caCert, caPriv := genTestCA(t)
 

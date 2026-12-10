@@ -62,7 +62,7 @@ func (n *Node) handleAnnounce(ctx context.Context, args *pb.AnnounceRequest) (*p
 			if (args.GetIsRebuttal() || n.view.IsRebuttal(existing, incomingNote)) &&
 				n.AdversarialPolicy().shouldDropIncomingRebuttal(existing, incomingNote) {
 				log.Debug("Adversary: dropped incoming Announce rebuttal", "peer", remoteId)
-				return n.newAnnounceResponse(), nil
+				return &pb.AnnounceResponse{}, nil
 			}
 		}
 	}
@@ -71,7 +71,7 @@ func (n *Node) handleAnnounce(ctx context.Context, args *pb.AnnounceRequest) (*p
 		return nil, err
 	}
 
-	reply := n.newAnnounceResponse()
+	reply := &pb.AnnounceResponse{}
 
 	if !n.view.ShouldBeNeighbour(remoteId) {
 		return n.handleNonNeighbourAnnounce(peer, wasObserved, wasAccused, reply)
@@ -95,10 +95,6 @@ func (n *Node) handleNonNeighbourAnnounce(peer *discovery.Peer, wasObserved bool
 	}
 
 	return reply, nil
-}
-
-func (n *Node) newAnnounceResponse() *pb.AnnounceResponse {
-	return &pb.AnnounceResponse{}
 }
 
 func (n *Node) announce(ctx context.Context, addr string, req *pb.AnnounceRequest) (*pb.AnnounceResponse, error) {

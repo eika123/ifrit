@@ -58,8 +58,8 @@ type Peer struct {
 
 	nPingMutex sync.RWMutex
 
-	// scratch pad between udp ping-pongs and gossip loop
-	// used to detect divergence, triggering calls on spread
+	// Sent on UDP pongs in the failure detector.
+	// Detects divergence, triggering reconciliation in the gossip loop
 	fingerprintData     []byte
 	fingerprintAcc      []byte
 	fingerprintView     []byte

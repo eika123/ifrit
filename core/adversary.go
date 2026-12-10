@@ -36,7 +36,7 @@ type AdversarialPolicy struct {
 	OnAnnounceOut func(target *discovery.Peer, msg *pb.AnnounceRequest)
 
 	// OnIncomingRebuttal is called when an incoming rebuttal note arrives (via
-	// Spread with IsRebuttal=true, or via ifrit/notes reconciliation for a peer
+	// Announce with IsRebuttal=true, or via ifrit/notes reconciliation for a peer
 	// that currently has an active accusation or timer). Returning true drops
 	// the rebuttal without aborting reconciliation, leaving the local view
 	// divergent so SyncComplete triggers extra reconciliation rounds.

@@ -257,7 +257,7 @@ func TestNode_AdversaryMutatesOutboundGossip(t *testing.T) {
 	p.SetFingerprintData([]byte("different-data"))
 	n.view.AddLive(p)
 
-	// Force PermissionDenied on first ReconcileWithPeer so gossip() falls back to thin Spread admission.
+	// Force PermissionDenied on first ReconcileWithPeer so gossip() falls back to Announce admission.
 	var attempts sync.Mutex
 	calls := 0
 	installStubReconcilers(n,
