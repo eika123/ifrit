@@ -17,7 +17,7 @@ type testEntity struct {
 
 func testHasher(vItem VersionedItem[testEntity]) DigestSymbol {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(fmt.Sprintf("%s:%s:%d", vItem.Item.ID, vItem.Item.Payload, vItem.Version)))
+	_, _ = fmt.Fprintf(h, "%s:%s:%d", vItem.Item.ID, vItem.Item.Payload, vItem.Version)
 	return DigestSymbol(h.Sum64())
 }
 
