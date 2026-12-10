@@ -19,16 +19,16 @@ import (
 func newRPCTestNode(t *testing.T, numPeers int) (*Node, *ecdsa.PrivateKey, map[string]*ecdsa.PrivateKey) {
 	t.Helper()
 
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err, "Failed to generate keys")
 
-	ownCert := genCert(priv, 10)
+	ownCert := testutil.GenCert(priv)
 	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
 	require.NoError(t, err, "Failed to create node.")
 
 	privMap := make(map[string]*ecdsa.PrivateKey, numPeers)
 	for i := 0; i < numPeers; i++ {
-		p, peerPriv, err := addPeer(n)
+		p, peerPriv, err := only_tst__addPeer(n)
 		require.NoError(t, err, "Could not add peer.")
 		privMap[p.Id] = peerPriv
 	}

@@ -38,10 +38,10 @@ func TestNodeTestSuite(t *testing.T) {
 func (suite *NodeTestSuite) SetupTest() {
 	for i := 0; i < 30; i++ {
 
-		priv, err := genKeys()
+		priv, err := testutil.GenKeys()
 		require.NoError(suite.T(), err, "Failed to generate keys")
 
-		ownCert := genCert(priv, 10)
+		ownCert := testutil.GenCert(priv)
 		n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
 		require.NoError(suite.T(), err, "Failed to create node.")
 
@@ -95,9 +95,9 @@ func (suite *NodeTestSuite) TestGossip() {
 
 func (suite *NodeTestSuite) TestStopStopsComm() {
 	cs := &commStub{}
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(suite.T(), err)
-	cert := genCert(priv, 10)
+	cert := testutil.GenCert(priv)
 
 	n, err := NewNode(cs, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
 	require.NoError(suite.T(), err)
@@ -168,13 +168,13 @@ func (ps *pingStub) Ping(addr string, m *pb.Ping) (*pb.Pong, error) {
 }
 
 func TestNewNode_ParallelDistinctOptions(t *testing.T) {
-	priv1, err := genKeys()
+	priv1, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert1 := genCert(priv1, 10)
+	cert1 := testutil.GenCert(priv1)
 
-	priv2, err := genKeys()
+	priv2, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert2 := genCert(priv2, 10)
+	cert2 := testutil.GenCert(priv2)
 
 	opts1 := Options{
 		GossipInterval:         2 * time.Second,

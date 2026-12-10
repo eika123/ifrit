@@ -96,9 +96,9 @@ func TestAdversarialPolicy_SuppressAccusation(t *testing.T) {
 }
 
 func TestAdversarialPolicy_EndToEndRebuttalDispatch(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	selfCert := genCert(priv, 1)
+	selfCert := testutil.GenCert(priv)
 	cs := &cryptoStub{priv: priv}
 	comm := &commStub{}
 
@@ -148,9 +148,9 @@ func TestAdversarialPolicy_EndToEndRebuttalDispatch(t *testing.T) {
 }
 
 func TestByzantine_MaskUpperBitImmunityBypass(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	selfCert := genCert(priv, 3)
+	selfCert := testutil.GenCert(priv)
 	cs := &cryptoStub{priv: priv}
 	comm := &commStub{}
 
@@ -166,9 +166,9 @@ func TestByzantine_MaskUpperBitImmunityBypass(t *testing.T) {
 		cs:   cs,
 	}
 
-	peerPriv, err := genKeys()
+	peerPriv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	peerCert := genCert(peerPriv, 3)
+	peerCert := testutil.GenCert(peerPriv)
 	peerID := string(peerCert.SubjectKeyId)
 
 	err = v.AddFull(peerID, peerCert)
@@ -198,7 +198,7 @@ func TestAdversarialPolicy_ExponentialRebuttalDropper(t *testing.T) {
 	const trials = 400
 	var drops [4]int
 	for i := 0; i < trials; i++ {
-		p := &discovery.Peer{Id: string(genId())}
+		p := &discovery.Peer{Id: string(testutil.GenId())}
 		for attempt := 0; attempt < 4; attempt++ {
 			if dropper(p, nil) {
 				drops[attempt]++

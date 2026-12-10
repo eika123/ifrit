@@ -39,12 +39,12 @@ func TestEvalControlTestSuite(t *testing.T) {
 }
 
 func (suite *EvalControlTestSuite) SetupTest() {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(suite.T(), err, "Failed to generate keys")
 
 	numTestPeers := 100
 
-	ownCert := genCert(priv, 10)
+	ownCert := testutil.GenCert(priv)
 
 	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: ownCert}, &cryptoStub{priv: priv})
 	require.NoError(suite.T(), err, "Failed to create node.")
@@ -54,7 +54,7 @@ func (suite *EvalControlTestSuite) SetupTest() {
 	suite.privMap = make(map[string]*ecdsa.PrivateKey)
 
 	for i := 0; i < numTestPeers; i++ {
-		p, peerPriv, err := addPeer(suite.n)
+		p, peerPriv, err := only_tst__addPeer(suite.n)
 		require.NoError(suite.T(), err, "Could not add peer.")
 		suite.privMap[p.Id] = peerPriv
 	}
@@ -568,9 +568,9 @@ func (suite *EvalControlTestSuite) TestEvalNote_RequiresCertificate() {
 	node := suite.n
 
 	// Generate key and certificate for an unknown peer
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(suite.T(), err)
-	cert := genCert(priv, 10)
+	cert := testutil.GenCert(priv)
 	peerId := string(cert.SubjectKeyId[:])
 
 	require.False(suite.T(), node.view.Exists(peerId), "Peer must not initially exist in full view")
@@ -685,7 +685,6 @@ func (suite *EvalControlTestSuite) TestAccusation_PromotedWhenPeerCertificateArr
 func (suite *EvalControlTestSuite) TestEvalCertificate() {
 	node := suite.n
 
-	rings := node.view.NumRings()
 	live := node.view.Live()
 	peer := live[0]
 
@@ -711,28 +710,28 @@ func (suite *EvalControlTestSuite) TestEvalCertificate() {
 		},
 
 		{
-			cert:        genInvalidIdCert(suite.privMap[peer.Id], rings),
+			cert:        testutil.GenInvalidIdCert(suite.privMap[peer.Id]),
 			out:         errInvalidId,
 			exists:      false,
 			nonNilError: false,
 		},
 
 		{
-			cert:        genInvalidSignatureCert(suite.privMap[peer.Id], rings),
+			cert:        testutil.GenInvalidSignatureCert(suite.privMap[peer.Id]),
 			out:         errSelfCert,
 			exists:      false,
 			nonNilError: true,
 		},
 
 		{
-			cert:        genCert(suite.privMap[peer.Id], rings),
+			cert:        testutil.GenCert(suite.privMap[peer.Id]),
 			out:         nil,
 			exists:      true,
 			nonNilError: false,
 		},
 
 		{
-			cert:        genCert(suite.privMap[peer.Id], rings),
+			cert:        testutil.GenCert(suite.privMap[peer.Id]),
 			out:         nil,
 			exists:      true,
 			nonNilError: false,
@@ -766,7 +765,7 @@ func (suite *EvalControlTestSuite) TestValidateCtx() {
 	live := node.view.Live()
 	peer := live[0]
 
-	validCert := genCert(suite.privMap[peer.Id], node.view.NumRings())
+	validCert := testutil.GenCert(suite.privMap[peer.Id])
 
 	noAuthInfo := &grpcPeer.Peer{
 		AuthInfo: credentials.TLSInfo{},

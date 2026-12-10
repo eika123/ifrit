@@ -25,10 +25,10 @@ import (
 )
 
 func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
 
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 	cs := &cryptoStub{priv: priv}
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
@@ -62,10 +62,10 @@ func TestNode_PiggybacksAccusationFingerprintOnPingServer(t *testing.T) {
 }
 
 func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
 
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 	cs := &cryptoStub{priv: priv}
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
@@ -99,9 +99,9 @@ func TestNode_PiggybacksDataFingerprintOnPingServer(t *testing.T) {
 }
 
 func TestNode_AdversarySuppressesRebuttal(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	comm := &recordingComm{}
 	cs := &cryptoStub{priv: priv}
@@ -145,9 +145,9 @@ func TestNode_AdversarySuppressesRebuttal(t *testing.T) {
 }
 
 func TestNode_AdversarySuppressesAccusation(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	cs := &cryptoStub{priv: priv}
 	ps := &mockPingService{
@@ -238,9 +238,9 @@ func installStubReconcilers(n *Node, cert, note, acc, data reconcile.StoreReconc
 }
 
 func TestNode_AdversaryMutatesOutboundGossip(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	comm := &recordingComm{}
 	cs := &cryptoStub{priv: priv}
@@ -334,9 +334,9 @@ func (c *recordingComm) Announce(_ context.Context, addr string, msg *pb.Announc
 }
 
 func TestNode_GossipStateDivergenceCheck(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
 	require.NoError(t, err)
@@ -398,9 +398,9 @@ func TestNode_GossipStateDivergenceCheck(t *testing.T) {
 }
 
 func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
 	require.NoError(t, err)
@@ -462,9 +462,9 @@ func TestNode_GossipConvergenceClearsDivergence(t *testing.T) {
 }
 
 func TestNode_GossipPeerReconcileSessionFlow(t *testing.T) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	require.NoError(t, err)
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 
 	n, err := NewNode(&commStub{}, &pingStub{}, &cmStub{cert: cert}, &cryptoStub{priv: priv})
 	require.NoError(t, err)
@@ -528,11 +528,11 @@ func (s *mockPingService) Ping(addr string, p *pb.Ping) (*pb.Pong, error) {
 }
 
 func createTestPeer() (*discovery.Peer, *cryptoStub, error) {
-	priv, err := genKeys()
+	priv, err := testutil.GenKeys()
 	if err != nil {
 		return nil, nil, err
 	}
-	cert := genCert(priv, 1)
+	cert := testutil.GenCert(priv)
 	cs := &cryptoStub{priv: priv}
 	vs, err := newControlViewStores(Options{ReconciliationStrategy: "naive"})
 	if err != nil {

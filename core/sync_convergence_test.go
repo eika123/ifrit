@@ -34,7 +34,7 @@ func genTestCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
 	caPriv, err := genTLSKeys()
 	require.NoError(t, err)
 
-	serial, err := genSerialNumber()
+	serial, err := testutil.GenSerialNumber()
 	require.NoError(t, err)
 
 	caTmpl := &x509.Certificate{
@@ -68,12 +68,12 @@ func genNodeCertSignedByCA(t *testing.T, priv *ecdsa.PrivateKey, caCert *x509.Ce
 	}
 
 	ip := net.ParseIP("127.0.0.1")
-	serial, err := genSerialNumber()
+	serial, err := testutil.GenSerialNumber()
 	require.NoError(t, err)
 
 	nodeTmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		SubjectKeyId:          genId(),
+		SubjectKeyId:          testutil.GenId(),
 		Subject:               pkix.Name{Locality: []string{"127.0.0.1:8000", "pingAddr", "httpAddr"}},
 		BasicConstraintsValid: true,
 		NotBefore:             time.Now().AddDate(-1, 0, 0),
