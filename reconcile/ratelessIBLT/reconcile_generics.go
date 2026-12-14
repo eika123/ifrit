@@ -211,19 +211,19 @@ func ReconcileServer[S digestmaps.Symbol[S]](
 	}
 
 	localSketch := store.SnapshotSketch()
-	var buffered []riblt.CodedSymbol[S]
+	var remoteBuffered []riblt.CodedSymbol[S]
 
 	if len(localSketch) > 0 {
 		var diff ReconcileDiff[S]
 		var handled bool
 		var err error
-		buffered, diff, handled, err = trySketchReconcile(tr, localSketch, symLimit)
+		remoteBuffered, diff, handled, err = trySketchReconcile(tr, localSketch, symLimit)
 		if handled || err != nil {
 			return diff, err
 		}
 	}
 
-	return decodeRatelessFallback(tr, store, buffered, symLimit)
+	return decodeRatelessFallback(tr, store, remoteBuffered, symLimit)
 }
 
 func trySketchReconcile[S digestmaps.Symbol[S]](
@@ -231,25 +231,25 @@ func trySketchReconcile[S digestmaps.Symbol[S]](
 	localSketch riblt.Sketch[S],
 	maxSymbols int,
 ) ([]riblt.CodedSymbol[S], ReconcileDiff[S], bool, error) {
-	buffered := make([]riblt.CodedSymbol[S], 0, len(localSketch))
-	for len(buffered) < len(localSketch) {
+	remoteBuffered := make([]riblt.CodedSymbol[S], 0, len(localSketch))
+	for len(remoteBuffered) < len(localSketch) {
 		syms, eof, err := tr.RecvCoded()
 		if err != nil {
 			return nil, ReconcileDiff[S]{}, false, err
 		}
 		if len(syms) > 0 {
-			if maxSymbols > 0 && len(buffered)+len(syms) > maxSymbols {
-				return nil, ReconcileDiff[S]{}, false, fmt.Errorf("%w: coded symbols %d > %d", reconcile.ErrSessionLimitExceeded, len(buffered)+len(syms), maxSymbols)
+			if maxSymbols > 0 && len(remoteBuffered)+len(syms) > maxSymbols {
+				return nil, ReconcileDiff[S]{}, false, fmt.Errorf("%w: coded symbols %d > %d", reconcile.ErrSessionLimitExceeded, len(remoteBuffered)+len(syms), maxSymbols)
 			}
-			buffered = append(buffered, syms...)
+			remoteBuffered = append(remoteBuffered, syms...)
 		}
 		if eof {
 			break
 		}
 	}
 
-	if len(buffered) == len(localSketch) {
-		diff := slices.Clone(riblt.Sketch[S](buffered))
+	if len(remoteBuffered) == len(localSketch) {
+		diff := slices.Clone(riblt.Sketch[S](remoteBuffered))
 		diff.Subtract(localSketch)
 		if remote, local, ok := diff.Decode(); ok {
 			if err := streamDiffPages(tr, remote, local); err != nil {
@@ -261,27 +261,27 @@ func trySketchReconcile[S digestmaps.Symbol[S]](
 			return nil, ReconcileDiff[S]{}, false, err
 		}
 	}
-	return buffered, ReconcileDiff[S]{}, false, nil
+	return remoteBuffered, ReconcileDiff[S]{}, false, nil
 }
 
 func decodeRatelessFallback[S digestmaps.Symbol[S]](
 	tr ReconcileServerTransport[S],
 	store SketchStore[S],
-	buffered []riblt.CodedSymbol[S],
+	remoteBuffered []riblt.CodedSymbol[S],
 	maxSymbols int,
 ) (ReconcileDiff[S], error) {
 	dec, err := store.MakeDecoder()
 	if err != nil {
 		return ReconcileDiff[S]{}, err
 	}
-	received := len(buffered)
+	received := len(remoteBuffered)
 	if maxSymbols > 0 && received > maxSymbols {
 		return ReconcileDiff[S]{}, fmt.Errorf("%w: coded symbols %d > %d", reconcile.ErrSessionLimitExceeded, received, maxSymbols)
 	}
-	for _, cs := range buffered {
+	for _, cs := range remoteBuffered {
 		dec.AddCodedSymbol(cs)
 	}
-	if len(buffered) > 0 {
+	if len(remoteBuffered) > 0 {
 		dec.TryDecode()
 		if dec.Decoded() {
 			remote, local := dec.Remote(), dec.Local()
