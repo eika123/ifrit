@@ -1,5 +1,5 @@
 # Stage 1: Build binaries
-FROM docker.io/library/golang:1.25-alpine AS builder
+FROM docker.io/library/golang:1.27-alpine AS builder
 
 WORKDIR /build
 
