@@ -111,7 +111,7 @@ class ProcessPane:
         if "error loading ca" in lower:
             return "[HINT] CA state could not be loaded. Try running 'just clean-ca-data' or passing --new."
         if "config file" in lower and "not found" in lower:
-            return "[HINT] Missing ifrit_config.yaml. Run 'just config-init' or set IFRIT_CONFIG."
+            return "[HINT] Missing ifrit_config.yaml. Run 'just dev-init' or set IFRIT_CONFIG."
         return None
 
     def _reader(self):

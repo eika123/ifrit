@@ -32,7 +32,7 @@ capslock:
     capslock -packages=./... -output=v -omit_paths
 
 [group('development')]
-config-init:
+dev-init:
     @if [ ! -f config/ifrit_config.yaml ]; then \
         cp config/ifrit_config.example.yaml config/ifrit_config.yaml; \
         echo "Created config/ifrit_config.yaml from example."; \
@@ -45,6 +45,7 @@ config-init:
     else \
         echo "config/.env already exists."; \
     fi
+    ./scripts/setup-dev.sh
 
 [group('development')]
 test *args='./...':

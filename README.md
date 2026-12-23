@@ -5,6 +5,17 @@ Applications have a full membership view and can send messages directly to their
 
 [![GoDoc](https://godoc.org/github.com/eika123/ifrit?status.svg)](https://godoc.org/github.com/eika123/ifrit)
 
+### Development Setup
+On a fresh machine, run (requires Go and `apt-get`/`sudo` on Debian/Ubuntu-based systems):
+```bash
+just dev-init
+```
+This copies the example config templates into git-ignored `config/ifrit_config.yaml` and `config/.env`, then runs `./scripts/setup-dev.sh`, which:
+1. Installs `protobuf-compiler` (`protoc`) and pinned Go plugins (`protoc-gen-go@v1.36.12`, `protoc-gen-go-grpc@v1.6.2`) for `just proto`.
+2. Runs `experiments/setup.sh`, which ensures `uv` is available, syncs `experiments/.venv` (recreating it if broken), and runs `experiments/observer/setup_bpf.sh --install-deps` to install the eBPF toolchain and generate `vmlinux.h`, `filter_bpf.go`, and `filter_bpf.o`.
+
+For container experiments (`just exp`), make sure Docker and Compose Buildx are installed (on Ubuntu/Pop!_OS: `sudo apt install docker-buildx`).
+
 ### Starting a Ifrit network
 To start an Ifrit network, you need to deploy the Ifrit certificate authority, responsible for signing certificates and acting as an entry point into the network.
 
@@ -40,7 +51,7 @@ Key CA parameters:
 Firstly you'll have to populate the client config with the address (`ip:port`) of the certificate authority.
 For local development, initialize the git-ignored config files under `config/`:
 ```bash
-just config-init
+just dev-init
 # Or manually:
 cp config/ifrit_config.example.yaml config/ifrit_config.yaml
 cp config/.env.example config/.env
@@ -145,7 +156,7 @@ To avoid untimely closing of channels, the application should implement a means 
 ### Config & Environment Details
 
 All tracked configuration templates live in `config/`, while local overrides and secrets remain git-ignored:
-- `config/ifrit_config.example.yaml` — default client YAML template (copy to git-ignored `config/ifrit_config.yaml` or run `just config-init`).
+- `config/ifrit_config.example.yaml` — default client YAML template (copy to git-ignored `config/ifrit_config.yaml` or run `just dev-init`).
 - `config/ifrit_container_config.yaml` — container network preset (`ca_addr: "ca:8321"`) mounted by `docker-compose.yml` and `experiments/docker-compose.experiments.yml`.
 - `config/.env.example` — environment and secrets template (copy to git-ignored `config/.env`). `just` loads `config/.env` automatically on invocation; Go binaries read exported environment variables from process memory.
 
@@ -180,6 +191,6 @@ Ifrit supplies defaults for behavioral settings while requiring `ca_addr`:
 
 ### Common `just` Commands
 - `just check`: Run `go fmt`, `go vet`, `go build`, `go test`, and `go test -race`.
-- `just config-init`: Initialize git-ignored `config/ifrit_config.yaml` and `config/.env` from `.example` templates.
+- `just dev-init`: Initialize git-ignored `config/ifrit_config.yaml` and `config/.env` from `.example` templates and run `./scripts/setup-dev.sh`.
 - `just tui-gossip` / `just local-streaming` / `just local-http-test`: Run local clusters and examples.
 - `just exp` / `just tui-telemetry`: Run container chaos experiments and open the telemetry UI.
